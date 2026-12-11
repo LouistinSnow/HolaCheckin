@@ -28,7 +28,7 @@
 py -3.11 hola_checkin.py --help
 ```
 
-`plan` 创建签到草稿，`enable-day` 启用指定日期，`list` 查询计划。`makeup-preview` 和 `makeup-quote` 试算，`makeup-confirm` 按确认金额提交。`wallet` 查询余额，`statement` 查询流水，`cultivate` 提交今日耕种，`farm-status` 读取农场和自动设置。命令行沿用本机保存的站点和令牌。首次配置也可通过用户环境变量 `HOLA_API_URL` 和 `HOLA_API_TOKEN` 提供。
+`plan` 创建签到草稿，`enable-day` 启用指定日期，`list` 查询计划，`archive` 把已签到的排程移入历史排程。`makeup-preview` 和 `makeup-quote` 试算，`makeup-confirm` 按确认金额提交。`wallet` 查询余额，`statement` 查询流水，`cultivate` 提交今日耕种，`farm-status` 读取农场和自动设置。命令行沿用本机保存的站点和令牌。首次配置也可通过用户环境变量 `HOLA_API_URL` 和 `HOLA_API_TOKEN` 提供。
 
 ## 构建 Windows EXE
 

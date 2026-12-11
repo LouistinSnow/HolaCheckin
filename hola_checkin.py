@@ -87,7 +87,8 @@ CREATE TABLE IF NOT EXISTS plans (
     request_body TEXT,
     attempt_id TEXT,
     last_attempt TEXT,
-    detail TEXT NOT NULL DEFAULT ''
+    detail TEXT NOT NULL DEFAULT '',
+    archived INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS makeup_batch ON plans(batch_id);
 CREATE TABLE IF NOT EXISTS makeup_orders (
@@ -337,6 +338,13 @@ def open_db(path):
             )
             db.execute("CREATE INDEX IF NOT EXISTS plans_makeup_order ON plans(order_id)")
             db.execute("PRAGMA user_version = 4")
+    if db.execute("PRAGMA user_version").fetchone()[0] < 5:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(plans)")}
+            if "archived" not in columns:
+                db.execute("ALTER TABLE plans ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            db.execute("PRAGMA user_version = 5")
     return db
 
 
@@ -633,6 +641,16 @@ Register-ScheduledTask -TaskName {ps_literal(name)} -Trigger $trigger -Action $a
         self.run_ps(f"""
 $task = Get-ScheduledTask -TaskName {ps_literal(name)} -ErrorAction SilentlyContinue
 if ($task) {{ $task | Unregister-ScheduledTask -Confirm:$false }}
+""")
+
+    def remove_many(self, rows):
+        """用一次系统调用移除 N 条计划 rows 各自版本的一次性任务。成功时无返回值。"""
+        names = ", ".join(ps_literal(f"HolaCheckin-{row['id']}-{row['revision']}") for row in rows)
+        if not names:
+            return
+        self.run_ps(f"""
+$tasks = @(Get-ScheduledTask -TaskName @({names}) -ErrorAction SilentlyContinue)
+if ($tasks.Count) {{ $tasks | Unregister-ScheduledTask -Confirm:$false }}
 """)
 
     def register_farm(self):
@@ -1691,6 +1709,25 @@ class Checkin:
                 self.remove_task(row)
         return [self.item(row["id"]) for row in rows]
 
+    def archive_finished(self):
+        """把已签到的正常签到从当前排程移入历史排程，返回移入的 N 条记录。"""
+        finished = [dict(row) for row in self.db.execute(
+            """SELECT rowid AS sequence, * FROM plans
+               WHERE kind='normal' AND state='succeeded' AND archived=0
+               ORDER BY day DESC, chosen_at"""
+        )]
+        if not finished:
+            return []
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("UPDATE plans SET archived=1 WHERE kind='normal' AND state='succeeded' AND archived=0")
+        self.publish()
+        try:
+            self.scheduler.remove_many(finished)
+        except CheckinError:
+            pass  # 过期的一次性任务触发后由系统自行清理，不影响当前排程。
+        return finished
+
     def preview_makeup(self, days, start, end, origin, slot=None, evening_start=None, evening_end=None):
         """预览 N 个历史日期的早晚时段。days 为日期序列，四个起止参数为秒级时间字符串。
 
@@ -2143,7 +2180,7 @@ def operate(command, on_update=None, **inputs):
         api = HolaApi(origin, module="fruit")
         return getattr(api, command)(**inputs)
     if not DB_PATH.is_file() and command not in {"plan", "makeup-preview"}:
-        if command in {"list", "poll-makeup"}:
+        if command in {"list", "poll-makeup", "archive"}:
             return []
         if command == "_run":
             return None
@@ -2157,6 +2194,7 @@ def operate(command, on_update=None, **inputs):
             "makeup-confirm": app.confirm_makeup, "retry-makeup": app.preview_retry_makeup,
             "makeup-quote": app.makeup_quote, "poll-makeup": app.poll_makeup, "enable-selected": app.enable_selected,
             "cancel-selected": app.cancel_selected, "redraw": app.redraw, "retry": app.retry, "_run": app.run_normal,
+            "archive": app.archive_finished,
         }
         return actions[command](**inputs)
 
@@ -2194,6 +2232,7 @@ def cli_parser():
     for operation in (quote, confirm):
         operation.add_argument("--plans", nargs="+", dest="plan_ids", metavar="计划编号", help="只处理选中的条目")
     commands.add_parser("cancel", help="取消一条计划或同批未提交的补签").add_argument("plan_id", metavar="计划编号")
+    commands.add_parser("archive", help="把已签到的排程移入历史排程")
     commands.add_parser("redraw", help="在原时段内为一条计划重抽时刻").add_argument("plan_id", metavar="计划编号")
     commands.add_parser("retry", help="沿用操作编号核对原请求").add_argument("plan_id", metavar="计划编号")
     commands.add_parser("retry-makeup", help="为已失败的补签保留原时刻并重新报价").add_argument(
@@ -2829,10 +2868,12 @@ class Desktop:
         self.checked = {"normal": set(), "makeup": set()}
         self.current_makeup = None
         self.show_makeup_history = False
+        self.show_normal_history = False
         self.edit_id = None
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.read_executor = ThreadPoolExecutor(max_workers=2)
         self.startup_wallet = None
+        self.release_future = None
         self.updates = SimpleQueue()
         self.busy = False
         self.poll_future = None
@@ -2893,8 +2934,11 @@ class Desktop:
         ttk.Label(links, textvariable=self.origin_text, style="Quiet.TLabel", wraplength=390).pack(anchor="w")
         ttk.Button(links, text=GITHUB_URL, style="Link.TButton", cursor="hand2",
                    command=partial(webbrowser.open_new_tab, GITHUB_URL)).pack(anchor="w", pady=(2, 0))
-        ttk.Button(links, textvariable=self.release_text, style="Link.TButton", cursor="hand2",
-                   command=self.open_release).pack(anchor="w", pady=(2, 0))
+        releases = ttk.Frame(links)
+        releases.pack(anchor="w", pady=(2, 0))
+        ttk.Button(releases, textvariable=self.release_text, style="Link.TButton", cursor="hand2",
+                   command=self.open_release).pack(side="left")
+        self.button(releases, "重新检查", self.recheck_release).pack(side="left", padx=(10, 0))
         self.button(settings, "使用说明", self.open_help).pack(side="right")
         self.button(settings, "设置令牌", self.edit_token).pack(side="right", padx=(0, 6))
         self.button(settings, "设置站点", self.edit_origin).pack(side="right", padx=(0, 6))
@@ -2931,6 +2975,7 @@ class Desktop:
         normal_actions = (
             ("启用当天", self.enable), ("编辑时段", self.edit), ("重抽时刻", self.redraw),
             ("取消计划", self.cancel), ("核对原请求", self.retry), ("刷新列表", self.refresh),
+            ("归档已完成", self.archive_finished), ("历史／当前", self.toggle_normal_view),
         )
         makeup_actions = (
             ("确认补签", self.confirm), ("重新补签", self.retry_makeup), ("重抽时刻", self.redraw),
@@ -2942,7 +2987,7 @@ class Desktop:
         ttk.Label(frame, textvariable=self.notice, style="Quiet.TLabel", wraplength=795).pack(anchor="w", pady=(8, 0))
         self.refresh()
         self.load_startup_wallet()
-        self.read_async(latest_github_release, self.finish_release)
+        self.release_future = self.read_async(latest_github_release, self.finish_release)
         self.root.after(2000, self.poll_visible)
 
     def add_fruit_page(self, parent):
@@ -3340,6 +3385,11 @@ class Desktop:
             self.notice.set(result_text(result))
         elif command in {"cancel", "cancel-selected"}:
             self.notice.set("已取消选中的未提交计划。")
+        elif command == "archive":
+            if result:
+                self.notice.set(f"已把 {len(result)} 条已签到的记录移入历史排程。")
+            else:
+                self.notice.set("当前排程中没有已签到的记录。")
         elif command in {"plan", "edit"}:
             self.notice.set("已保存。可选择该日期并启用当天计划。")
 
@@ -3373,6 +3423,25 @@ class Desktop:
         self.draw_rows(list(self.jobs.values()), None)
         self.notice.set("正在查看历史记录。" if self.show_makeup_history else "正在查看当前补签预览。")
 
+    def toggle_normal_view(self):
+        """切换定时签到中的当前排程和历史排程。无输入，无返回值。"""
+        self.show_normal_history = not self.show_normal_history
+        self.draw_rows(list(self.jobs.values()), None)
+        self.notice.set("正在查看历史排程。" if self.show_normal_history else "正在查看当前排程。")
+
+    def archive_finished(self):
+        """把已签到的排程移入历史排程。无输入，无返回值。"""
+        finished = [
+            row for row in self.jobs.values()
+            if row["kind"] == "normal" and row["state"] == "succeeded" and not row.get("archived")
+        ]
+        if not finished:
+            self.notice.set("当前排程中没有已签到的记录。")
+            return
+        prompt = f"把 {len(finished)} 条已签到的记录移入历史排程？当前排程只保留尚未完成的计划。"
+        if self.dialog.askyesno("归档已完成", prompt, parent=self.root):
+            self.invoke("archive")
+
     def draw_rows(self, rows, focus_id):
         """原位更新两个列表。rows 为 N 条记录，focus_id 为选中编号或 None。无返回值。"""
         self.jobs = {row["id"]: row for row in rows}
@@ -3383,7 +3452,9 @@ class Desktop:
             self.checked["makeup"].update(
                 row["id"] for row in makeup if row["id"] in self.current_makeup and row["state"] in {"quoted", "approved"}
             )
-        self.update_tree("normal", [row for row in rows if row["kind"] == "normal"])
+        self.update_tree("normal", [
+            row for row in rows if row["kind"] == "normal" and bool(row.get("archived")) == self.show_normal_history
+        ])
         self.update_tree("makeup", [
             row for row in makeup if self.show_makeup_history or row["id"] in self.current_makeup
         ])
@@ -3469,6 +3540,7 @@ class Desktop:
 
     def finish_release(self, future):
         """显示 GitHub 版本检查。future 为返回发布标签与版本顺序的任务，无返回值。"""
+        self.release_future = None
         try:
             release = future.result()
             if release is None:
@@ -3489,6 +3561,15 @@ class Desktop:
     def open_release(self):
         """在浏览器中打开显示的 GitHub 发布页。无输入，无返回值。"""
         webbrowser.open_new_tab(self.release_url)
+
+    def recheck_release(self):
+        """重新请求 GitHub 版本检查。无输入，无返回值。"""
+        if self.release_future is not None and not self.release_future.done():
+            self.notice.set("正在检查 GitHub 更新，请稍候。")
+            return
+        self.release_text.set(f"本机 v{APP_VERSION} · 检查 GitHub 更新…")
+        self.notice.set("正在重新检查 GitHub 更新…")
+        self.release_future = self.read_async(latest_github_release, self.finish_release)
 
     def refresh_wallet(self):
         """向站点刷新果果余额和耕种状态。无输入，无返回值。"""
