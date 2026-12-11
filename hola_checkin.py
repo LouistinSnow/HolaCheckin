@@ -29,7 +29,7 @@ import webbrowser
 
 SCRIPT = Path(__file__).resolve()
 APP_NAME = "Hola"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 GITHUB_REPO = "LouistinSnow/HolaCheckin"
 GITHUB_URL = f"https://github.com/{GITHUB_REPO}"
 FROZEN = getattr(sys, "frozen", False)
