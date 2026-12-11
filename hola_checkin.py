@@ -1,11 +1,11 @@
-"""Hola 签到桌面应用与命令行。时间统一使用北京时间，费用单位为果果。"""
+"""Hola 桌面应用与命令行。时间统一使用北京时间，费用单位为果果。"""
 
 import argparse
 import base64
 from calendar import Calendar
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from functools import partial
 from hashlib import sha256
@@ -14,19 +14,29 @@ import json
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
+import re
 from secrets import randbelow
 import sqlite3
 import subprocess
 import sys
-from urllib.parse import urlencode, urlsplit
+from time import monotonic, time as epoch_now
+from urllib.error import HTTPError
+from urllib.parse import quote, unquote, urlencode, urlsplit
+from urllib.request import Request, urlopen
 from uuid import uuid4
+import webbrowser
 
 
 SCRIPT = Path(__file__).resolve()
+APP_NAME = "Hola"
+APP_VERSION = "1.1.0"
+GITHUB_REPO = "LouistinSnow/HolaCheckin"
+GITHUB_URL = f"https://github.com/{GITHUB_REPO}"
 FROZEN = getattr(sys, "frozen", False)
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "HolaCheckin" if FROZEN else SCRIPT.parent
 DB_PATH = DATA_DIR / "hola_checkin.sqlite3"
 GUIDE_PATH = SCRIPT.with_name("HolaCheckin-使用说明.txt")
+ICON_PATH = SCRIPT.with_name("Hola.ico")
 BEIJING = timezone(timedelta(hours=8))
 SECOND = timedelta(seconds=1)
 MAKEUP_BATCHES = "/api/checkin/makeup-batches"
@@ -36,6 +46,14 @@ SLOT_NAME = {"morning": "早签", "evening": "晚签"}
 DEFAULT_WINDOWS = {"morning": ("08:30", "10:00"), "evening": ("19:00", "21:00")}
 APP_PREFERENCES = r"Software\HolaCheckin"
 WINDOW_PREFERENCES = APP_PREFERENCES + r"\TimeWindows"
+FARM_ROOT = "/api/farm/"
+FARM_MODES = {"off": "暂停种植", "orders": "订单交付", "crop": "指定作物"}
+FARM_DEFAULTS = {"mode": "off", "crop": "", "feed": False, "steal": False}
+FARM_COMMANDS = {"farm-status", "farm-settings", "farm-once", "farm-feed", "farm-land", "farm-reconcile"}
+FARM_RECHECK_SECONDS = 300
+FARM_TASK = "HolaCheckin-Farm-" + sha256(
+    "\\".join(os.environ.get(name, "").casefold() for name in ("USERDOMAIN", "USERNAME")).encode("utf-8")
+).hexdigest()[:12]
 STATUS = {
     "draft": "草稿", "scheduled": "已排程", "quoted": "待确认",
     "approved": "已确认", "price_changed": "费用变化",
@@ -84,6 +102,47 @@ CREATE TABLE IF NOT EXISTS makeup_orders (
 
 class CheckinError(Exception):
     """可向用户显示的应用错误。"""
+
+
+class FarmRateLimited(CheckinError):
+    """农场服务要求降低请求频率。"""
+
+
+def release_version(tag):
+    """解析正式发布标签。tag 为标量字符串，返回无量纲的三段版本号元组。"""
+    match = re.fullmatch(r"[vV]?([0-9]+)\.([0-9]+)\.([0-9]+)(?:\+[A-Za-z0-9.-]+)?", tag)
+    if match is None:
+        raise CheckinError("GitHub 发布标签无法与本机版本比较。")
+    return tuple(map(int, match.groups()))
+
+
+def latest_github_release():
+    """读取 GitHub 最新正式发布。无输入，返回（标签字符串、相对本机的版本顺序）或 None，均无单位。"""
+    # 仓库的最新发布链接会转到正式版标签，也可在公开 REST API 额度耗尽时使用。
+    request = Request(
+        GITHUB_URL + "/releases/latest", method="HEAD",
+        headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}", "Cache-Control": "no-cache"},
+    )
+    try:
+        with urlopen(request, timeout=5) as response:
+            location = urlsplit(response.geturl())
+    except HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise CheckinError(f"GitHub 更新检查失败（HTTP {exc.code}）。") from None
+    except (OSError, ValueError, http.client.HTTPException):
+        raise CheckinError("暂时无法检查 GitHub 更新。") from None
+    release_path = f"/{GITHUB_REPO}/releases"
+    if location.scheme != "https" or location.hostname != "github.com":
+        raise CheckinError("无法识别 GitHub 发布地址。")
+    if location.path.rstrip("/") in {release_path, release_path + "/latest"}:
+        return None
+    prefix = release_path + "/tag/"
+    if not location.path.startswith(prefix):
+        raise CheckinError("无法识别 GitHub 发布地址。")
+    tag = unquote(location.path[len(prefix):])
+    local, remote = release_version(APP_VERSION), release_version(tag)
+    return tag, (remote > local) - (remote < local)
 
 
 def beijing_now():
@@ -387,7 +446,7 @@ class HolaApi:
 
     def __init__(self, origin, module="checkin"):
         """初始化接口。origin 为标量基址，module 为令牌权限模块名。无返回值。"""
-        _, self.url = parse_origin(origin)
+        self.origin, self.url = parse_origin(origin)
         self.module = module
         self.token = windows_setting("HOLA_API_TOKEN")
         if not self.token:
@@ -510,7 +569,7 @@ def ps_literal(value):
 
 
 class WindowsScheduler:
-    """登记和清理当前用户的一次性 Windows 任务。"""
+    """登记和清理当前用户的 Windows 任务。"""
 
     def run_ps(self, script):
         """运行标量 PowerShell 命令串 script。成功时无返回值。"""
@@ -530,16 +589,9 @@ class WindowsScheduler:
             detail = " ".join(result.stderr.split())[:300]
             raise CheckinError(f"Windows 任务计划程序操作失败。{detail}")
 
-    def register(self, row, revision, run_at):
-        """登记一次触发。row 为一条计划，revision 为无量纲版本号，run_at 为 UTC+8 标量触发时间。
-
-        成功时无返回值。
-        """
-        boundary = run_at.isoformat(timespec="seconds")
-        expires = (job_time(row, "window_end") + SECOND).isoformat(timespec="seconds")
-        name = f"HolaCheckin-{row['id']}-{revision}"
+    def task_action(self, worker):
+        """生成任务动作。worker 为 N 个无量纲命令参数，返回一段 PowerShell 动作定义。"""
         executable = Path(sys.executable)
-        worker = ["_run", row["id"], str(revision)]
         if FROZEN:
             working_directory = executable.parent
         else:
@@ -549,11 +601,22 @@ class WindowsScheduler:
             working_directory = SCRIPT.parent
             worker = ["-B", str(SCRIPT), *worker]
         arguments = subprocess.list2cmdline(worker)
+        return f"$action = New-ScheduledTaskAction -Execute {ps_literal(executable)} -Argument {ps_literal(arguments)} -WorkingDirectory {ps_literal(working_directory)}"
+
+    def register(self, row, revision, run_at):
+        """登记一次触发。row 为一条计划，revision 为无量纲版本号，run_at 为 UTC+8 标量触发时间。
+
+        成功时无返回值。
+        """
+        boundary = run_at.isoformat(timespec="seconds")
+        expires = (job_time(row, "window_end") + SECOND).isoformat(timespec="seconds")
+        name = f"HolaCheckin-{row['id']}-{revision}"
+        action = self.task_action(["_run", row["id"], str(revision)])
         self.run_ps(f"""
 $trigger = New-ScheduledTaskTrigger -Once -At ([DateTimeOffset]::Parse({ps_literal(boundary)}).LocalDateTime)
 $trigger.StartBoundary = {ps_literal(boundary)}
 $trigger.EndBoundary = {ps_literal(expires)}
-$action = New-ScheduledTaskAction -Execute {ps_literal(executable)} -Argument {ps_literal(arguments)} -WorkingDirectory {ps_literal(working_directory)}
+{action}
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 3) -DeleteExpiredTaskAfter (New-TimeSpan -Days 1)
@@ -563,10 +626,763 @@ Register-ScheduledTask -TaskName {ps_literal(name)} -Trigger $trigger -Action $a
     def remove(self, row):
         """移除一条计划 row 所属版本的一次性任务。成功时无返回值。"""
         name = f"HolaCheckin-{row['id']}-{row['revision']}"
+        self.remove_task(name)
+
+    def remove_task(self, name):
+        """移除任务 name。name 为无量纲标量任务名称，无返回值。"""
         self.run_ps(f"""
 $task = Get-ScheduledTask -TaskName {ps_literal(name)} -ErrorAction SilentlyContinue
 if ($task) {{ $task | Unregister-ScheduledTask -Confirm:$false }}
 """)
+
+    def register_farm(self):
+        """登记本用户的农场后台任务。每分钟检查一次到期时间，无输入，无返回值。"""
+        action = self.task_action(["_farm-run"])
+        self.run_ps(f"""
+{action}
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+$interval = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(1)) -RepetitionInterval (New-TimeSpan -Minutes 1)
+$logon = New-ScheduledTaskTrigger -AtLogOn -User $user
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+Register-ScheduledTask -TaskName {ps_literal(FARM_TASK)} -Trigger @($interval, $logon) -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+""")
+
+
+def load_farm_settings():
+    """读取当前 Windows 用户的农场设置。无输入，返回按站点和账号分组的无量纲状态字典。"""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APP_PREFERENCES) as key:
+            return json.loads(winreg.QueryValueEx(key, "FarmState")[0])
+    except FileNotFoundError:
+        return {"active": None, "accounts": {}}
+
+
+def save_farm_settings(settings):
+    """保存农场设置。settings 为各账号的状态字典，含秒级调度时间和一笔待核对请求，无返回值。"""
+    import winreg
+
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, APP_PREFERENCES, 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, "FarmState", 0, winreg.REG_SZ, json.dumps(settings, ensure_ascii=False))
+
+
+@contextmanager
+def farm_lock():
+    """串行处理当前 Windows 用户的农场操作。无输入，成功时进入临界区，无返回值。"""
+    from ctypes import WinDLL, WinError, get_last_error
+    from ctypes import wintypes
+
+    system = WinDLL("kernel32", use_last_error=True)
+    system.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+    system.CreateMutexW.restype = wintypes.HANDLE
+    system.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    system.WaitForSingleObject.restype = wintypes.DWORD
+    system.ReleaseMutex.argtypes = system.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = system.CreateMutexW(None, False, "Global\\" + FARM_TASK)
+    if not handle:
+        raise WinError(get_last_error())
+    try:
+        result = system.WaitForSingleObject(handle, 0)
+        if result == 258:
+            raise CheckinError("农场正在处理上一轮操作，请稍后再试。")
+        if result not in (0, 128):  # 上一进程异常退出时，接管互斥锁并核对其请求。
+            raise WinError(get_last_error())
+        try:
+            yield
+        finally:
+            system.ReleaseMutex(handle)
+    finally:
+        system.CloseHandle(handle)
+
+
+def farm_time(value):
+    """将可空 UTC 时间字符串 value 转为 Unix 时间戳，返回标量秒数，空值为 0。"""
+    return datetime.fromisoformat(value).timestamp() if value else 0
+
+
+def farm_enabled(config):
+    """判断是否需要农场后台任务。config 为单个账号的设置字典，返回无量纲布尔值。"""
+    return config["mode"] != "off" or config["feed"] or config["steal"]
+
+
+def farm_feed_offer(snapshot):
+    """计算单次喂食的可用性。snapshot 为农场快照，返回含狗等级、守护时间和果果价格的字典。"""
+    rules = snapshot["rules"]
+    level = int(snapshot["dogLevel"])
+    until = snapshot["dogFedUntilUtc"]
+    price = int(rules["dogFoodPrice"])
+    remaining = farm_time(until) - farm_time(snapshot["serverUtc"])
+    if level == 0:
+        reason = "请先在果果农场领养看门狗。"
+    elif remaining >= int(rules["dogMaxHours"]) * 3600:
+        reason = "看门狗守护时长已满。"
+    elif int(snapshot["balance"] or 0) < price:
+        reason = "果果余额不足以购买狗粮。"
+    else:
+        reason = ""
+    return {"action": "FeedDog", "level": level, "until": until, "price": price, "reason": reason}
+
+
+def farm_land_offer(snapshot, plot):
+    """读取地块的开垦或升一级条件。snapshot 为农场快照，plot 为单地块，返回费用为果果的字典或 None。"""
+    slot, soil = int(plot["slot"]), int(plot["soilLevel"])
+    if plot["unlocked"]:
+        action = "UpgradeSoil"
+        target = soil + 1
+        rule = next((item for item in snapshot["rules"]["soils"] if int(item["level"]) == target), None)
+    else:
+        action = "Expand"
+        target = 1
+        rule = next((item for item in snapshot["rules"]["expansions"] if int(item["slot"]) == slot and item["enabled"]), None)
+    if rule is None:
+        return None
+    price, level = int(rule["price"]), int(rule["requiredLevel"])
+    reason = ""
+    if int(snapshot["level"]) < level:
+        reason = f"需要农场 {level} 级。"
+    elif int(snapshot["balance"] or 0) < price:
+        reason = "果果余额不足。"
+    return {"action": action, "slot": slot, "soil": soil, "target": target, "price": price, "level": level, "reason": reason}
+
+
+def read_farm(api, resource="", query=None, *, neighbor=False):
+    """读取农场资源。api 为账号客户端，resource 为资源名，query 为查询映射，neighbor 为串门标志。
+
+    返回单个 JSON 数据字典，串门失效时返回 None。
+    """
+    status, data = api.request("GET", FARM_ROOT + resource, query=query)
+    if neighbor and status in (400, 403, 404):
+        return None
+    if status == 429:
+        raise FarmRateLimited(api.reason(status, data))
+    if status != 200:
+        raise CheckinError(api.reason(status, data))
+    if data is None:
+        raise CheckinError("服务端响应缺少农场数据。")
+    return data
+
+
+def query_neighbor_farm(origin, *, search="", page=1, owner_id=None):
+    """查询邻居列表或地块。origin 为站点地址，search 为关键词，page 为无量纲页码，owner_id 为邻居编号。
+
+    返回单页邻居列表或单个邻居农场快照，时间由服务端以 UTC 给出。
+    """
+    api = HolaApi(origin, module="farm")
+    if owner_id is None:
+        return read_farm(api, "neighbors", {"search": search, "page": page})
+    snapshot = read_farm(api, query={"ownerId": owner_id}, neighbor=True)
+    if not snapshot or not snapshot["opened"] or snapshot["isOwner"]:
+        raise CheckinError("该邻居的农场目前无法查看。")
+    return snapshot
+
+
+class Farm:
+    """在同一个账号的农场快照、设置及操作回执上运行业务逻辑。"""
+
+    def __init__(self, api, settings):
+        """api 为当前账号客户端，settings 为用户级农场状态字典。初始化无返回值。"""
+        self.api = api
+        self.settings = settings
+        self.rate_limited = False
+        self.refresh()
+        self.account = sha256(f"{api.origin}\n{self.snapshot['ownerId']}".encode("utf-8")).hexdigest()
+        self.state = settings["accounts"].setdefault(self.account, {})
+        self.config = {**FARM_DEFAULTS, **self.state.get("config", {})}
+        self.messages = []
+        self.wake_times = []
+
+    def read(self, resource="", query=None, *, neighbor=False):
+        """读农场接口。resource 为资源名，query 为可选查询映射，neighbor 为串门标志。返回 JSON 字典或 None。"""
+        try:
+            return read_farm(self.api, resource, query, neighbor=neighbor)
+        except FarmRateLimited:
+            self.rate_limited = True
+            raise
+
+    def refresh(self):
+        """刷新自家农场及服务器时钟偏移（秒）。无输入，无返回值。"""
+        self.snapshot = self.read()
+        self.clock_offset = farm_time(self.snapshot["serverUtc"]) - epoch_now()
+
+    def view(self):
+        """返回界面使用的单个状态字典，含快照、配置、是否待核对及下次检查的 Unix 秒数。"""
+        return {
+            "account": self.account, "snapshot": self.snapshot, "config": self.config,
+            "status": self.state.get("status", ""), "nextRun": self.state.get("nextRun", 0),
+            "pending": bool(self.state.get("pending")), "active": self.settings["active"] == self.account,
+        }
+
+    def require_open(self):
+        """根据服务器状态确认当前农场可写。无输入，无返回值。"""
+        if not self.snapshot["isOwner"] or not self.snapshot["opened"]:
+            raise CheckinError("请先在 Hola 网页开通自家果果农场。")
+        rules = self.snapshot["rules"]
+        if not rules["enabled"] or rules["readOnly"]:
+            raise CheckinError("果果农场当前暂停操作。")
+
+    def save(self):
+        """保存当前设置及事务进度。无输入，无返回值。"""
+        save_farm_settings(self.settings)
+
+    def inventory(self):
+        """分页读取仓库。无输入，返回种子批次列表和自种收成分组映射，价格单位为果果。"""
+        seeds, groups = [], {}
+        page = 1
+        while True:
+            data = self.read("inventory", {"page": page})
+            if int(data["page"]) != page:
+                break
+            seeds.extend(data["seeds"])
+            for group in data.get("produceGroups", []):
+                if not group["stolen"]:
+                    crop = group["crop"]
+                    groups[f"{int(crop['unitPrice'])}:{crop['code']}"] = group
+            total = max(int(data["seedTotal"]), int(data.get("produceGroupTotal", 0)))
+            if page * 30 >= total:
+                break
+            page += 1
+        return seeds, groups
+
+    def send(self, action, *, feature="", guard=None, credit=None, **fields):
+        """提交农场动作。action、feature 为无量纲动作与功能名，guard 为当前条件，credit 为待售数量记录。
+
+        fields 为 OpenAPI 字段映射。返回单个操作回执，价格单位为果果，数量以动作为准。
+        """
+        if self.state.get("pending"):
+            raise CheckinError("上次农场操作待核对。")
+        body = json.dumps({
+            "operationId": uuid4().hex, "version": self.snapshot["version"],
+            "action": action, "slots": [], "itemIds": [], **fields,
+        }, separators=(",", ":"), ensure_ascii=False)
+        self.state["pending"] = {
+            "body": body, "feature": feature, "guard": guard, "credit": credit,
+            "mode": self.config["mode"], "crop": self.config["crop"],
+        }
+        # 先保存带幂等编号的完整请求，进程退出后也可按原请求核对。
+        self.save()
+        return self.apply_pending()
+
+    def apply_pending(self, retry=False):
+        """提交已保存的请求。retry 为无量纲核对标志，返回单个服务端回执，价格单位为果果。"""
+        pending = self.state["pending"]
+        try:
+            status, result = self.api.request("POST", FARM_ROOT + "commands", body=pending["body"])
+        except CheckinError as exc:
+            raise CheckinError(f"农场操作待核对。{exc}") from None
+        if status == 429:
+            self.rate_limited = True
+        if (status in (408, 409, 429) or status >= 500 or (retry and status in (401, 403))
+                or (status == 200 and (result or {}).get("succeeded") is None)):
+            raise CheckinError(f"农场操作待核对。{self.api.reason(status, result)}")
+        del self.state["pending"]
+        if status != 200:
+            self.save()
+            raise CheckinError(self.api.reason(status, result))
+        if result["succeeded"]:
+            if "balance" in result:
+                self.snapshot["balance"] = result["balance"]
+            credit = pending["credit"]
+            if credit:
+                sales = self.state.setdefault("sales", {})
+                key = credit["key"]
+                if credit["change"] == "add":
+                    credit["quantity"] += int(result.get("quantity", 0))
+                    sales[key] = {k: credit[k] for k in ("crop", "price", "keep", "quantity")}
+                else:
+                    sales[key]["quantity"] -= credit["quantity"]
+                    if sales[key]["quantity"] <= 0:
+                        del sales[key]
+        if result.get("caught"):
+            cooldown = int(self.snapshot["rules"]["catchCooldownMinutes"]) * 60
+            self.state["stealCooldown"] = epoch_now() + self.clock_offset + cooldown
+        message = str(result.get("message", "")).replace(self.api.token, "[令牌]")[:180]
+        if message:
+            self.messages.append(message)
+        self.save()
+        return result
+
+    def offer(self, action, slot=None):
+        """读取一次手动操作报价。action 为农场动作名，slot 为单个地块编号，返回报价字典或 None。"""
+        if action == "FeedDog":
+            result = farm_feed_offer(self.snapshot)
+        else:
+            plot = next((plot for plot in self.snapshot["plots"] if int(plot["slot"]) == slot), None)
+            result = farm_land_offer(self.snapshot, plot) if plot else None
+        if result:
+            result["version"] = str(self.snapshot["version"])
+        return result
+
+    def manual(self, expected):
+        """执行一次已确认的手动喂食或土地操作。expected 含单笔报价和地块条件，费用单位为果果，无返回值。"""
+        self.require_open()
+        current = self.offer(expected["action"], expected.get("slot"))
+        if current != expected or current.get("reason"):
+            raise CheckinError("操作条件已变化，请刷新农场后重新确认。")
+        self.send(current["action"], guard=current, slots=[current["slot"]] if "slot" in current else [])
+        self.refresh()
+
+    def sale_quantity(self, sale, groups):
+        """计算可售量。sale 为一组收成额度，groups 为自种库存组，返回标量作物个数。"""
+        group = groups.get(f"{sale['price']}:{sale['crop']}", {})
+        current = int(group.get("quantity", 0))
+        reserved = int(group.get("reservedQuantity", 0))
+        return max(0, min(100, sale["quantity"], current - max(sale["keep"], reserved)))
+
+    def reconcile(self, automatic=False):
+        """读取当前条件后核对原请求。automatic 为无量纲后台标志，返回是否可继续的布尔值。"""
+        pending = self.state.get("pending")
+        if not pending:
+            return True
+        self.require_open()
+        body, guard = json.loads(pending["body"]), pending["guard"]
+        feature, action = pending["feature"], body["action"]
+        if automatic and (
+            (feature == "own" and (self.config["mode"], self.config["crop"]) != (pending["mode"], pending["crop"]))
+            or (feature in {"feed", "steal"} and not self.config[feature])
+        ):
+            self.messages.append("有待核对的操作，请在果果农场页核对。")
+            return False
+
+        same = True
+        if not feature or feature == "feed":
+            same = self.offer(action, guard.get("slot")) == guard
+        elif action == "Harvest":
+            # 已清空的原地块可以核对回执，进入新一季的地块不能再次提交旧操作。
+            same = all(plot["seasonId"] in (None, guard[str(plot["slot"])])
+                       for plot in self.snapshot["plots"] if str(plot["slot"]) in guard)
+        elif action == "Steal":
+            neighbor = self.read(query={"ownerId": body["targetUserId"]}, neighbor=True)
+            same = bool(neighbor and any(int(plot["slot"]) == body["slots"][0] and plot["seasonId"] == guard
+                                         and plot["canSteal"] for plot in neighbor["plots"]))
+        elif action == "Sell":
+            _, groups = self.inventory()
+            credit = pending["credit"]
+            sale = self.state["sales"][credit["key"]]
+            same = self.sale_quantity(sale, groups) >= body["quantity"]
+            if not same:
+                sale["quantity"] = max(0, sale["quantity"] - body["quantity"])
+                if not sale["quantity"]:
+                    del self.state["sales"][credit["key"]]
+        if same and automatic and not feature:
+            self.messages.append("有待核对的手动操作，请在果果农场页核对。")
+            return False
+        if same:
+            self.apply_pending(retry=True)
+            self.refresh()
+        else:
+            del self.state["pending"]
+            self.messages.append("服务器状态已变化，请查看当前农场结果。")
+            self.save()
+        return True
+
+    def harvest(self):
+        """收获已成熟地块。无输入，指定作物只按本轮的自种收成登记待售量，无返回值。"""
+        now = farm_time(self.snapshot["serverUtc"])
+        ready = [plot for plot in self.snapshot["plots"]
+                 if plot["crop"] and plot["matureUtc"] and farm_time(plot["matureUtc"]) <= now]
+        if not ready:
+            return
+        groups = defaultdict(list)
+        for plot in ready:
+            crop = plot["crop"]
+            sale = self.config["mode"] == "crop" and crop["code"] == self.config["crop"]
+            key = (crop["code"], int(crop["unitPrice"])) if sale else None
+            groups[key].append(plot)
+        _, inventory = self.inventory() if any(key is not None for key in groups) else ([], {})
+        for sale_key, plots in groups.items():
+            credit = None
+            if sale_key:
+                crop, price = sale_key
+                key = f"{price}:{crop}"
+                before = int(inventory.get(key, {}).get("quantity", 0))
+                old = self.state.get("sales", {}).get(key, {})
+                quantity = min(old.get("quantity", 0), max(0, before - old.get("keep", 0)))
+                # 只售本模式确认收到的作物，保留该分组原有库存。
+                credit = {"change": "add", "key": key, "crop": crop, "price": price, "keep": before - quantity, "quantity": quantity}
+            self.send("Harvest", feature="own", credit=credit,
+                      guard={str(plot["slot"]): plot["seasonId"] for plot in plots},
+                      slots=[int(plot["slot"]) for plot in plots])
+        self.refresh()
+
+    def sell(self):
+        """售卖当前指定作物的待售收成。无输入，无返回值。"""
+        sales = self.state.get("sales", {})
+        if not any(sale["crop"] == self.config["crop"] for sale in sales.values()):
+            return
+        _, groups = self.inventory()
+        for key, sale in list(sales.items()):
+            if sale["crop"] != self.config["crop"]:
+                continue
+            group = groups.get(key, {})
+            sale["quantity"] = min(sale["quantity"], max(0, int(group.get("quantity", 0)) - sale["keep"]))
+            if not sale["quantity"]:
+                del sales[key]
+                continue
+            while (quantity := self.sale_quantity(sale, groups)) > 0:
+                result = self.send(
+                    "Sell", feature="own", credit={"key": key, "quantity": quantity, "change": "subtract"},
+                    saleGroup={"cropCode": sale["crop"], "unitPrice": sale["price"], "stolen": False, "all": False},
+                    expectedSale={"quantity": quantity, "amount": quantity * sale["price"]},
+                    preserveOrderProduce=True, quantity=quantity,
+                )
+                if not result["succeeded"]:
+                    break
+                group["quantity"] = int(group["quantity"]) - quantity
+
+    def planted(self):
+        """汇总各品种在种作物的预计净产量。无输入，返回品种到作物个数的映射。"""
+        counts = Counter()
+        for plot in self.snapshot["plots"]:
+            if plot["crop"]:
+                counts[plot["crop"]["code"]] += max(0, int(plot["yield"]) - int(plot["stolen"]))
+        return counts
+
+    def can_plant(self, crop):
+        """判断作物解锁情况。crop 为单条作物规则，返回无量纲布尔值。"""
+        return crop["enabled"] and int(crop["requiredLevel"]) <= int(self.snapshot["level"])
+
+    def can_buy(self, crop):
+        """判断作物是否可在商店购买。crop 为单条作物规则，返回无量纲布尔值。"""
+        return self.snapshot["rules"]["purchasesEnabled"] and not (crop["orderOnly"] or crop.get("shopGift"))
+
+    def order_needs(self):
+        """刷新、接单和交付后计算播种需求。无输入，返回 N 对（作物规则，缺少的作物个数）。"""
+        board = self.read("orders")
+        if not board["enabled"]:
+            self.messages.append("当前农场订单板未开放。")
+            return []
+        if board["needsRefresh"]:
+            self.send("PrepareOrders", feature="own", version=board["version"])
+            board = self.read("orders")
+        rejected = set()
+        growing = self.planted()
+        for _ in range(max(1, int(board["slots"])) * 2):
+            active = [order for order in board["items"] if order["acceptedUtc"] and not order["completedUtc"]]
+            target = next((order for order in active if order["canDeliver"] and order["id"] not in rejected), None)
+            action = "DeliverOrder"
+            if target is None:
+                if active:
+                    break
+                offers = [order for order in board["items"] if order["status"].lower() == "available" and order["id"] not in rejected]
+                if not offers:
+                    break
+                seeds, _ = self.inventory()
+                stocked = {batch["crop"]["code"] for batch in seeds if int(batch["quantity"]) > 0}
+                available = []
+                for order in offers:
+                    missing = [item["crop"] for item in order["items"]
+                               if int(item["owned"]) + growing[item["crop"]["code"]] < int(item["quantity"])]
+                    if all(self.can_plant(crop) and (
+                        crop["code"] in stocked or (self.can_buy(crop) and int(crop["seedPrice"]) <= int(self.snapshot["balance"]))
+                    ) for crop in missing):
+                        available.append((len(missing), int(order["slot"]), order))
+                if not available:
+                    self.messages.append("当前订单需要尚未解锁或暂时无法取得的种子。")
+                    break
+                target = min(available, key=lambda item: item[:2])[2]
+                action = "AcceptOrder"
+            result = self.send(action, feature="own", version=board["version"], itemId=target["id"])
+            if not result["succeeded"]:
+                rejected.add(target["id"])
+            elif action == "DeliverOrder":
+                self.refresh()  # 新获得的经验可能解锁下一单所需的种子。
+            board = self.read("orders")  # 交付后重新核对库存和新订单。
+        self.wake_times.append(farm_time(board["nextRefreshUtc"]))
+        active = sorted(
+            (order for order in board["items"] if order["acceptedUtc"] and not order["completedUtc"]),
+            key=lambda order: (farm_time(order["acceptedUtc"]), int(order["slot"])),
+        )
+        stock = Counter()
+        for order in active:
+            for item in order["items"]:
+                code = item["crop"]["code"]
+                stock[code] = max(stock[code], int(item["owned"]))
+        stock.update(growing)
+        missing, crops = Counter(), {}
+        for order in active:
+            for item in order["items"]:
+                crop = item["crop"]
+                code, quantity = crop["code"], int(item["quantity"])
+                from_stock = min(stock[code], quantity)
+                stock[code] -= from_stock
+                if from_stock < quantity:
+                    missing[code] += quantity - from_stock
+                    crops[code] = crop
+        return [(crops[code], quantity) for code, quantity in missing.items()]
+
+    def planting_slots(self, crop, plots, count, need, tutorial=False):
+        """选择播种地块。crop 为作物规则，plots 为可用地块，count 为种子包数，need 为缺少的作物个数。
+
+        tutorial 表示新手种子。返回（地块编号列表，预计作物个数）。
+        """
+        rules = self.snapshot["rules"]
+        soils = {int(item["level"]): int(item["yieldPercent"]) for item in rules["soils"]}
+        base = int(rules["tutorialYield"] if tutorial else crop["yield"])
+        cap = int(crop["maxRewardYield"])
+        slots, total = [], 0
+        for plot in plots[:count]:
+            estimate = base * (100 + soils.get(int(plot["soilLevel"]), 0)) // 100
+            total += min(estimate, cap) if cap else estimate
+            slots.append(int(plot["slot"]))
+            if need is not None and total >= need:
+                break
+        return slots, total
+
+    def plant(self, needs):
+        """用空地满足播种需求。needs 为 N 对（作物规则，缺少的作物个数或 None 表示补满），无返回值。"""
+        free = [plot for plot in self.snapshot["plots"] if plot["unlocked"] and not plot["crop"]]
+        if not free or not needs:
+            return
+        seeds, _ = self.inventory()
+        for crop, need in needs:
+            if not free:
+                break
+            if not self.can_plant(crop):
+                self.messages.append(f"{crop['name']}当前尚未解锁。")
+                continue
+            code = crop["code"]
+            batches = [batch for batch in seeds if batch["crop"]["code"] == code and int(batch["quantity"]) > 0]
+            blocked = False
+            for batch in batches:
+                if not free or (need is not None and need <= 0):
+                    break
+                slots, estimate = self.planting_slots(batch["crop"], free, int(batch["quantity"]), need, batch["tutorial"])
+                planted = self.send("Plant", feature="own", itemId=batch["id"], slots=slots)
+                if not planted["succeeded"]:
+                    blocked = True
+                    break
+                free = free[len(slots):]
+                if need is not None:
+                    need -= estimate
+            if not free or blocked or (need is not None and need <= 0):
+                continue
+            if not self.can_buy(crop):
+                self.messages.append(f"{crop['name']}当前种子不足。")
+                continue
+            price = int(crop["seedPrice"])
+            affordable = int(self.snapshot["balance"]) // price if price else len(free)
+            slots, _ = self.planting_slots(crop, free, affordable, need)
+            if not slots:
+                self.messages.append(f"果果余额不足以购买{crop['name']}种子。")
+                continue
+            purchased = self.send("BuySeeds", feature="own", cropCode=code, quantity=len(slots))
+            if not purchased["succeeded"]:
+                continue
+            batch_id = purchased.get("seedBatchId")
+            if not batch_id:
+                fresh, _ = self.inventory()
+                batch_id = next((batch["id"] for batch in fresh if batch["crop"]["code"] == code
+                                 and int(batch["quantity"]) >= len(slots)), None)
+            if batch_id and self.send("Plant", feature="own", itemId=batch_id, slots=slots)["succeeded"]:
+                free = free[len(slots):]
+
+    def own_crops(self):
+        """按当前模式收获并完成交付或出售，再播种。无输入，无返回值。"""
+        self.harvest()
+        if self.config["mode"] == "orders":
+            needs = self.order_needs()
+        else:
+            self.sell()
+            needs = [(crop, None) for crop in self.snapshot["rules"]["crops"] if crop["code"] == self.config["crop"]]
+        self.plant(needs)
+        self.refresh()
+
+    def auto_feed(self):
+        """看门狗的守护期结束后购粮喂食一次。无输入，无返回值。"""
+        offer = self.offer("FeedDog")
+        until = farm_time(offer["until"])
+        if until > farm_time(self.snapshot["serverUtc"]):
+            self.wake_times.append(until)
+        elif offer["reason"]:
+            self.messages.append(offer["reason"])
+        else:
+            self.send("FeedDog", feature="feed", guard=offer)
+            self.refresh()
+            self.wake_times.append(farm_time(self.snapshot["dogFedUntilUtc"]))
+
+    def neighbor_due(self, neighbor, now, attempted):
+        """计算邻居下次检查时间。neighbor 为农场快照，now 为服务器 Unix 秒数，attempted 为本轮地块编号集。
+
+        返回 Unix 秒数，包含作物成熟和采摘保护结束时刻。
+        """
+        times = [now + FARM_RECHECK_SECONDS]
+        for plot in neighbor["plots"]:
+            if not plot["crop"] or plot["attempted"] or int(plot["slot"]) in attempted:
+                continue
+            available = max(farm_time(plot["matureUtc"]), farm_time(plot["protectedUntilUtc"]),
+                            farm_time(neighbor["protectionUntilUtc"]))
+            if available > now:
+                times.append(available)
+            elif plot["canSteal"]:
+                times.append(now + 60)
+        return min(times)
+
+    def neighbor_harvest(self):
+        """按页发现可访问的邻居，在成熟和保护结束时复查可采状态。无输入，无返回值。"""
+        rules = self.snapshot["rules"]
+        now = farm_time(self.snapshot["serverUtc"])
+        if not rules["theftEnabled"] or int(self.snapshot["level"]) < int(rules["theftMinLevel"]):
+            return
+        if self.state.get("stealCooldown", 0) > now:
+            self.wake_times.append(self.state["stealCooldown"])
+            return
+        remaining = int(rules["theftDailyAttempts"]) - int(self.snapshot["dailyTheftAttempts"])
+        if remaining <= 0 or int(self.snapshot["dailyTheftValue"]) >= int(rules["theftDailyValue"]):
+            return
+        targets = self.state.setdefault("neighbors", {})
+        scan_at = self.state.get("scanAt", 0)
+        if scan_at <= now:
+            page = self.read("neighbors", {"page": self.state.get("neighborPage", 1)})
+            for item in page["items"]:
+                if item["userId"] != self.snapshot["ownerId"]:
+                    targets.setdefault(item["userId"], now)
+            last = int(page["page"]) * 20 >= int(page["total"])
+            self.state["neighborPage"] = 1 if last else int(page["page"]) + 1
+            scan_at = self.state["scanAt"] = now + (FARM_RECHECK_SECONDS if last else 60)
+        self.wake_times.append(scan_at)
+
+        deadline = monotonic() + 35
+        for owner in sorted(targets, key=targets.get)[:20]:
+            if targets[owner] > now or monotonic() >= deadline or remaining <= 0:
+                break
+            attempted = set()
+            while True:
+                neighbor = self.read(query={"ownerId": owner}, neighbor=True)
+                if not neighbor or not neighbor["opened"] or neighbor["isOwner"]:
+                    del targets[owner]
+                    break
+                targets[owner] = self.neighbor_due(neighbor, now, attempted)
+                candidates = [
+                    plot for plot in neighbor["plots"] if plot["canSteal"] and int(plot["slot"]) not in attempted
+                    and not plot["attempted"] and int(plot.get("stealableQuantity", 1)) > 0
+                ]
+                if not candidates or monotonic() >= deadline or remaining <= 0:
+                    break
+                target = candidates[0]
+                slot = int(target["slot"])
+                result = self.send("Steal", feature="steal", guard=target["seasonId"], version=neighbor["version"],
+                                   targetUserId=owner, slots=[slot], expectedCatchPercent=int(neighbor["dogCatchPercent"]))
+                attempted.add(slot)
+                if result.get("caught"):
+                    self.wake_times.append(self.state["stealCooldown"])
+                    return
+                if not result["succeeded"]:
+                    break
+                remaining -= 1
+        self.wake_times.extend(targets.values())
+
+    def record_status(self):
+        """保存当前轮简要结果。无输入，无返回值。"""
+        if self.messages:
+            self.state["status"] = " · ".join(dict.fromkeys(self.messages))[:480]
+        self.save()
+
+    def run(self):
+        """处理一轮已启用的自动任务并计算下次检查。无输入，无返回值。"""
+        actions = []
+        if self.config["mode"] != "off":
+            actions.append(self.own_crops)
+        if self.config["feed"]:
+            actions.append(self.auto_feed)
+        if self.config["steal"]:
+            actions.append(self.neighbor_harvest)
+        try:
+            self.require_open()
+            allowed = self.reconcile(automatic=True)
+            for action in actions if allowed else ():
+                try:
+                    action()
+                except CheckinError as exc:
+                    self.messages.append(str(exc))
+                    if self.state.get("pending") or self.rate_limited:
+                        break
+        except CheckinError as exc:
+            self.messages.append(str(exc))
+        now = epoch_now() + self.clock_offset
+        if self.config["mode"] != "off":
+            for plot in self.snapshot["plots"]:
+                if plot["matureUtc"]:
+                    due = farm_time(plot["matureUtc"])
+                    self.wake_times.append(due if due > now else now + 60)
+        delay = min([FARM_RECHECK_SECONDS, *(max(15, due - now) for due in self.wake_times if due)])
+        if self.rate_limited:
+            delay = FARM_RECHECK_SECONDS
+        elif self.state.get("pending"):
+            delay = 60
+        self.state["nextRun"] = epoch_now() + delay
+        if not self.messages:
+            self.messages.append("本轮检查完成。")
+        self.record_status()
+
+
+def operate_farm(command, *, account=None, config=None, expected=None):
+    """执行农场命令。command 为动作名，account 为账号摘要，config 为设置，expected 为含果果价格的手动报价。
+
+    返回界面状态字典，后台任务无返回值。
+    """
+    with farm_lock():
+        settings = load_farm_settings()
+        active = settings["active"]
+        accounts = settings["accounts"]
+        scheduler = WindowsScheduler()
+        worker = command == "_farm-run"
+        if worker:
+            if active is None or accounts[active].get("nextRun", 0) > epoch_now():
+                return None
+        if command == "farm-settings" and not farm_enabled(config):
+            # 停用在本地生效，服务暂时不可用时也能停止自动操作。
+            state = accounts.setdefault(account, {})
+            state.update(config=config, nextRun=0, status="已暂停全部农场自动操作。")
+            if active == account:
+                settings["active"] = None
+            save_farm_settings(settings)
+            if active == account:
+                scheduler.remove_task(FARM_TASK)
+            return {"account": account, "config": config, "status": state["status"], "snapshot": None,
+                    "active": False, "nextRun": 0, "pending": bool(state.get("pending"))}
+        try:
+            api = HolaApi(origin_setting(), module="farm")
+            if worker and api.origin != accounts[active]["origin"]:
+                raise CheckinError("站点已切换，请在当前农场重新保存自动设置。")
+            farm = Farm(api, settings)
+            if worker and farm.account != active:
+                raise CheckinError("Hola 账号已切换，请在当前农场重新保存自动设置。")
+            if account and farm.account != account:
+                raise CheckinError("当前账号已变化，请重新读取果果农场。")
+            if worker or command == "farm-once":
+                if active != farm.account or not farm_enabled(farm.config):
+                    raise CheckinError("请先保存要启用的农场自动设置。")
+                farm.run()
+            elif command == "farm-settings":
+                farm.require_open()
+                if config["mode"] == "crop" and not any(
+                    crop["code"] == config["crop"] and crop["enabled"] for crop in farm.snapshot["rules"]["crops"]
+                ):
+                    raise CheckinError("请选择当前农场可用的指定作物。")
+                scheduler.register_farm()
+                farm.config = config
+                farm.state.update(config=config, origin=api.origin, nextRun=epoch_now(),
+                                  status="已保存，将在下一次后台触发时检查农场。")
+                settings["active"] = farm.account
+                farm.save()
+            elif command in {"farm-feed", "farm-land", "farm-reconcile"}:
+                try:
+                    if command == "farm-reconcile":
+                        farm.reconcile()
+                    else:
+                        farm.manual(expected)
+                except CheckinError as exc:
+                    farm.messages.append(str(exc))
+                farm.record_status()
+            return None if worker else farm.view()
+        except (CheckinError, KeyError, TypeError, ValueError, OSError) as exc:
+            if not worker:
+                raise
+            accounts[active].update(nextRun=epoch_now() + FARM_RECHECK_SECONDS, status=str(exc)[:480])
+            save_farm_settings(settings)
+            return None
 
 
 class Checkin:
@@ -1320,6 +2136,8 @@ def operate(command, on_update=None, **inputs):
 
     on_update 为可选列表回调。返回一条或 N 条计划记录，内部排程命令无返回值。
     """
+    if command in FARM_COMMANDS or command == "_farm-run":
+        return operate_farm(command, **inputs)
     if command in FRUIT_COMMANDS:
         origin = inputs.pop("origin", None) or origin_setting()
         api = HolaApi(origin, module="fruit")
@@ -1345,7 +2163,7 @@ def operate(command, on_update=None, **inputs):
 
 def cli_parser():
     """建立命令行说明与参数解析器。无输入，返回一个 argparse 解析器，无单位。"""
-    parser = argparse.ArgumentParser(description="Hola 签到计划。日期和时间均为北京时间。")
+    parser = argparse.ArgumentParser(description=f"{APP_NAME} 桌面应用。日期和时间均为北京时间。")
     commands = parser.add_subparsers(dest="command", metavar="命令")
     commands.add_parser("list", help="列出计划和结果")
     plan = commands.add_parser("plan", help="保存一日或多日的签到草稿，可同时安排早晚")
@@ -1388,6 +2206,7 @@ def cli_parser():
     statement.add_argument("--direction", choices=FRUIT_DIRECTIONS.values(), default="all")
     statement.add_argument("--after", metavar="游标")
     cultivate = commands.add_parser("cultivate", help="提交当前账号的今日耕种")
+    commands.add_parser("farm-status", help="读取果果农场状态和自动设置")
     for operation in (enable, enable_day, preview, wallet, statement, cultivate):
         operation.add_argument("--allow-http", action="store_true", help=argparse.SUPPRESS)
     return parser
@@ -1598,6 +2417,408 @@ class TimeWindowDialog:
         self.window.destroy()
 
 
+class NeighborFarmDialog:
+    """按名称浏览邻居，并查看其公开地块。"""
+
+    def __init__(self, desktop):
+        """desktop 为主窗口控制器。创建一个邻居查询窗口，无返回值。"""
+        self.app = desktop
+        self.future = None
+        self.keyword = ""
+        self.page, self.last_page = 1, 1
+        tk, ttk = desktop.tk, desktop.ttk
+        self.window = window = tk.Toplevel(desktop.root)
+        window.title(f"{APP_NAME} · 邻居农场")
+        window.transient(desktop.root)
+        window.geometry("880x672")
+        window.minsize(800, 560)
+        window.protocol("WM_DELETE_WINDOW", self.close)
+        window.bind("<Escape>", self.close)
+        self.search = tk.StringVar(window)
+        self.details = tk.StringVar(window, "选择邻居后查看地块。")
+        self.status = tk.StringVar(window)
+        content = ttk.Frame(window, padding=14)
+        content.pack(fill="both", expand=True)
+
+        search_row = ttk.Frame(content)
+        search_row.pack(fill="x", pady=(0, 6))
+        ttk.Label(search_row, text="邻居名称").pack(side="left", padx=(0, 6))
+        entry = ttk.Entry(search_row, textvariable=self.search)
+        entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        entry.bind("<Return>", partial(self.load, 0))
+        self.search_button = ttk.Button(search_row, text="查询", command=self.load)
+        self.search_button.pack(side="left")
+        self.neighbors = self.table(content, (
+            ("name", "邻居", 220), ("level", "农场等级", 120), ("plots", "地块数", 120), ("mature", "成熟地块", 120),
+        ), height=4)
+        self.neighbors.bind("<<TreeviewSelect>>", self.update_buttons)
+        self.neighbors.bind("<Double-1>", self.view)
+        self.neighbors.bind("<Return>", self.view)
+
+        browse = ttk.Frame(content)
+        browse.pack(fill="x", pady=(6, 10))
+        self.previous_button = ttk.Button(browse, text="上一页", command=partial(self.load, -1))
+        self.previous_button.pack(side="left", padx=(0, 6))
+        self.next_button = ttk.Button(browse, text="下一页", command=partial(self.load, 1))
+        self.next_button.pack(side="left", padx=(0, 8))
+        ttk.Label(browse, textvariable=self.status, style="Quiet.TLabel", wraplength=400).pack(side="left")
+        self.view_button = ttk.Button(browse, text="查看地块", command=self.view, style="Primary.TButton")
+        self.view_button.pack(side="right")
+        ttk.Label(content, textvariable=self.details, style="PickerTitle.TLabel").pack(fill="x", pady=(0, 4))
+        self.plots = self.table(content, (
+            ("slot", "地块", 55), ("soil", "土壤等级", 75), ("crop", "作物", 124), ("state", "状态", 80),
+            ("mature", "成熟时间（北京）", 144), ("protect", "保护结束（北京）", 144), ("quantity", "可采数量", 74),
+        ), height=8, expand=True)
+        window.grab_set()
+        entry.focus_set()
+        self.load()
+
+    def table(self, parent, columns, height, expand=False):
+        """创建可滚动列表。parent 为容器，columns 指定 N 组列名、表头和像素宽度，height 为可见行数。
+
+        expand 指定是否纵向拉伸，返回一个 Treeview 控件。
+        """
+        ttk = self.app.ttk
+        frame = ttk.Frame(parent)
+        frame.pack(fill="both" if expand else "x", expand=expand)
+        tree = ttk.Treeview(frame, columns=[column for column, _, _ in columns], height=height, show="headings", selectmode="browse")
+        for column, title, width in columns:
+            tree.heading(column, text=title)
+            tree.column(column, width=width, minwidth=width, stretch=column in {"name", "crop"})
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        return tree
+
+    def close(self, event=None):
+        """关闭邻居查询窗口。event 为可选 Tk 事件，无返回值。"""
+        if self.future:
+            self.future.cancel()
+        self.window.destroy()
+
+    def load(self, step=0, event=None):
+        """搜索或翻页。step 为无量纲页码位移，event 为可选 Tk 事件，无返回值。"""
+        keyword = self.search.get().strip()
+        page = self.page + step if step and keyword == self.keyword else 1
+        self.query(partial(self.draw_neighbors, keyword), search=keyword, page=page)
+
+    def view(self, event=None):
+        """查询所选邻居的地块。event 为可选 Tk 事件，无返回值。"""
+        selection = self.neighbors.selection()
+        if selection and self.future is None:
+            self.plots.delete(*self.plots.get_children())
+            self.details.set("正在读取地块…")
+            self.query(self.draw_plots, owner_id=selection[0])
+
+    def query(self, draw, **inputs):
+        """提交只读查询。draw 为界面回调，inputs 为搜索词、页码或邻居编号映射，无返回值。"""
+        if self.future is not None:
+            return
+        self.status.set("查询中…")
+        self.future = self.app.read_async(query_neighbor_farm, partial(self.finish, draw), origin=self.app.origin, **inputs)
+        self.update_buttons()
+
+    def finish(self, draw, future):
+        """显示查询结果。draw 为绘制回调，future 为异步任务，无返回值。"""
+        if not self.window.winfo_exists():
+            return
+        self.future = None
+        try:
+            draw(future.result())
+        except (CheckinError, KeyError, OSError, TypeError, ValueError) as exc:
+            self.status.set(str(exc))
+            if self.details.get() == "正在读取地块…":
+                self.details.set("地块查询失败。")
+        self.update_buttons()
+
+    def update_buttons(self, event=None):
+        """依据查询、页码和选择状态更新按钮。event 为可选 Tk 事件，无返回值。"""
+        idle = self.future is None
+        for button, enabled in (
+            (self.search_button, idle), (self.previous_button, idle and self.page > 1),
+            (self.next_button, idle and self.page < self.last_page), (self.view_button, idle and self.neighbors.selection()),
+        ):
+            button.state(["!disabled"] if enabled else ["disabled"])
+
+    def draw_neighbors(self, keyword, data):
+        """显示一页邻居。keyword 为搜索词，data 为单页响应字典，页码和计数均无量纲，无返回值。"""
+        self.keyword = keyword
+        count, self.page = int(data["total"]), int(data["page"])
+        self.last_page = max(1, (count + 19) // 20)
+        self.neighbors.delete(*self.neighbors.get_children())
+        for row in data["items"]:
+            self.neighbors.insert("", "end", iid=row["userId"], values=(row["name"], row["level"], row["plotCount"], row["matureCount"]))
+        self.plots.delete(*self.plots.get_children())
+        self.details.set("选择邻居后查看地块。" if count else "没有符合条件的邻居。")
+        self.status.set(f"{count} 位邻居 · 第 {self.page}/{self.last_page} 页")
+
+    def draw_plots(self, data):
+        """展示 data 中的 N 块邻居地块，以北京时间表示成熟和保护结束时刻，无返回值。"""
+        now = farm_time(data["serverUtc"])
+        protection = farm_time(data["protectionUntilUtc"])
+        self.details.set(f"{data['ownerName']} · 农场 {data['level']} 级")
+        for plot in sorted(data["plots"], key=lambda row: int(row["slot"])):
+            crop = plot["crop"]
+            mature = farm_time(plot["matureUtc"])
+            protect = max(protection, farm_time(plot["protectedUntilUtc"])) if crop else 0
+            if not plot["unlocked"]:
+                state = "未开垦"
+            elif not crop:
+                state = "空地"
+            elif not mature or mature > now:
+                state = "生长中"
+            elif plot["canSteal"]:
+                state = "可采"
+            elif protect > now:
+                state = "保护中"
+            elif plot["attempted"]:
+                state = "已尝试"
+            else:
+                state = "已成熟"
+            times = [datetime.fromtimestamp(value, BEIJING).strftime("%m-%d %H:%M:%S") if value else "—"
+                     for value in (mature, protect)]
+            self.plots.insert("", "end", values=(
+                plot["slot"], plot["soilLevel"] if plot["unlocked"] else "—", crop["name"] if crop else "—",
+                state, *times, int(plot.get("stealableQuantity", 0)) if plot["canSteal"] else "—",
+            ))
+        self.status.set(f"已读取 {len(data['plots'])} 块地")
+
+
+class FarmPanel:
+    """果果农场的设置、地块和手动操作界面。"""
+
+    def __init__(self, desktop, parent):
+        """desktop 为主窗口控制器，parent 为农场标签页容器。初始化无返回值。"""
+        self.app = desktop
+        self.data = None
+        self.last_refresh = 0
+        self.crops = {}
+        self.plots = {}
+        tk, ttk, root = desktop.tk, desktop.ttk, desktop.root
+        self.mode = tk.StringVar(root, FARM_MODES["off"])
+        self.crop = tk.StringVar(root)
+        self.auto_feed = tk.BooleanVar(root)
+        self.steal = tk.BooleanVar(root)
+        self.summary = tk.StringVar(root, "刷新农场可查看地块和自动设置。")
+        self.activity = tk.StringVar(root)
+
+        controls = ttk.Frame(parent)
+        controls.pack(fill="x", pady=(0, 6))
+        ttk.Label(controls, text="自家农场").pack(side="left")
+        mode_box = ttk.Combobox(controls, textvariable=self.mode, values=tuple(FARM_MODES.values()), state="readonly", width=11)
+        mode_box.pack(side="left", padx=(6, 12))
+        mode_box.bind("<<ComboboxSelected>>", self.update_buttons)
+        self.crop_box = ttk.Combobox(controls, textvariable=self.crop, state="disabled", width=16)
+        self.crop_box.pack(side="left", padx=(0, 12))
+        self.crop_box.bind("<<ComboboxSelected>>", self.update_buttons)
+        ttk.Checkbutton(controls, text="自动喂狗", variable=self.auto_feed).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(controls, text="邻居采摘", variable=self.steal).pack(side="left")
+        self.save_button = desktop.button(controls, "保存自动设置", self.save, primary=True)
+        self.save_button.pack(side="right")
+
+        ttk.Label(parent, textvariable=self.summary, style="Quiet.TLabel").pack(fill="x", pady=(0, 4))
+        actions = ttk.Frame(parent)
+        actions.pack(fill="x", pady=(0, 6))
+        desktop.button(actions, "刷新农场", self.refresh).pack(side="left", padx=(0, 6))
+        self.run_button = desktop.button(actions, "立即检查", self.run)
+        self.feed_button = desktop.button(actions, "喂狗", partial(self.confirm, "FeedDog"))
+        self.expand_button = desktop.button(actions, "开垦地块", partial(self.confirm, "Expand"))
+        self.upgrade_button = desktop.button(actions, "升级土地", partial(self.confirm, "UpgradeSoil"))
+        self.reconcile_button = desktop.button(actions, "核对上次操作", self.reconcile)
+        for button in (self.run_button, self.feed_button, self.expand_button, self.upgrade_button, self.reconcile_button):
+            button.pack(side="left", padx=(0, 6))
+        desktop.button(actions, "查询邻居", self.open_neighbors).pack(side="right")
+
+        table = ttk.Frame(parent)
+        table.pack(fill="both", expand=True)
+        cols = ("slot", "soil", "crop", "mature", "cost")
+        self.tree = ttk.Treeview(table, columns=cols, show="headings", selectmode="browse")
+        for column, title, width in zip(cols, ("地块", "土壤等级", "当前作物", "成熟时间（北京）", "土地操作"), (65, 95, 165, 180, 255)):
+            self.tree.heading(column, text=title)
+            self.tree.column(column, width=width, minwidth=width, anchor="w", stretch=column in {"crop", "cost"})
+        scroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.tree.bind("<<TreeviewSelect>>", self.update_buttons)
+        ttk.Label(parent, textvariable=self.activity, style="Quiet.TLabel", wraplength=790).pack(fill="x", pady=(6, 0))
+        self.update_buttons()
+
+    def update_buttons(self, event=None):
+        """依据当前快照和选中地块更新操作入口。event 为可选 Tk 事件，无返回值。"""
+        if self.app.busy:
+            return
+        data = self.data or {}
+        snapshot = data.get("snapshot")
+        opened = bool(snapshot and snapshot["opened"] and snapshot["isOwner"] and
+                      snapshot["rules"]["enabled"] and not snapshot["rules"]["readOnly"])
+        pending = data.get("pending", False)
+        action, plot_offer = self.selected_offer()
+        feed = farm_feed_offer(snapshot) if opened else None
+        crop_mode = self.mode.get() == FARM_MODES["crop"]
+        self.crop_box.configure(state="readonly" if crop_mode and self.crops else "disabled")
+        available = (
+            (self.save_button, opened and (not crop_mode or self.crop.get() in self.crops) or data.get("active")),
+            (self.run_button, opened and data.get("active") and not pending),
+            (self.feed_button, opened and not pending and feed and not feed["reason"]),
+            (self.expand_button, opened and not pending and action == "Expand" and not plot_offer["reason"]),
+            (self.upgrade_button, opened and not pending and action == "UpgradeSoil" and not plot_offer["reason"]),
+            (self.reconcile_button, opened and pending),
+        )
+        for button, enabled in available:
+            button.state(["!disabled"] if enabled else ["disabled"])
+
+    def selected_offer(self):
+        """返回所选地块的动作名和报价字典，费用单位为果果。无选择时返回两个 None。"""
+        selection = self.tree.selection()
+        if selection and self.data and selection[0] in self.plots:
+            offer = farm_land_offer(self.data["snapshot"], self.plots[selection[0]])
+            if offer:
+                return offer["action"], offer
+        return None, None
+
+    def refresh(self):
+        """异步读取设定账号的农场状态。无输入，无返回值。"""
+        self.last_refresh = monotonic()
+        self.app.invoke("farm-status")
+
+    def open_neighbors(self):
+        """打开邻居农场查询窗口。无输入，无返回值。"""
+        NeighborFarmDialog(self.app)
+
+    def tick(self):
+        """在农场页显示后台轮次的新结果。无输入，发起刷新时返回 True。"""
+        if not self.data or monotonic() - self.last_refresh < 30:
+            return False
+        try:
+            state = load_farm_settings()["accounts"].get(self.data["account"], {})
+        except (OSError, ValueError):
+            return False
+        if state.get("nextRun", 0) != self.data["nextRun"]:
+            self.refresh()
+            return True
+        return False
+
+    def clear(self):
+        """站点或令牌切换后清空旧账号的显示。无输入，无返回值。"""
+        self.data = None
+        self.crops, self.plots = {}, {}
+        self.crop_box.configure(values=())
+        self.mode.set(FARM_MODES["off"])
+        self.crop.set("")
+        self.auto_feed.set(False)
+        self.steal.set(False)
+        self.tree.delete(*self.tree.get_children())
+        self.summary.set("刷新农场可查看地块和自动设置。")
+        self.activity.set("")
+        self.update_buttons()
+
+    def render(self, command, data):
+        """绘制农场。command 为完成的动作名，data 为单账号状态字典，费用为果果，无返回值。"""
+        previous = self.data
+        if data["snapshot"] is None and previous:
+            data["snapshot"] = previous["snapshot"]
+        self.data = data
+        snapshot = data["snapshot"]
+        crops = [crop for crop in snapshot["rules"]["crops"] if crop["enabled"]] if snapshot else []
+        names = Counter(crop["name"] for crop in crops)
+        self.crops = {crop["name"] if names[crop["name"]] == 1 else f"{crop['name']} ({crop['code']})": crop["code"] for crop in crops}
+        self.crop_box.configure(values=tuple(self.crops))
+        if previous is None or previous["account"] != data["account"] or command == "farm-settings":
+            self.mode.set(FARM_MODES[data["config"]["mode"]])
+            self.crop.set(next((label for label, code in self.crops.items() if data["config"]["crop"] == code), ""))
+            self.auto_feed.set(data["config"]["feed"])
+            self.steal.set(data["config"]["steal"])
+        if snapshot and snapshot["opened"]:
+            dog = farm_feed_offer(snapshot)
+            dog_text = "未领养看门狗"
+            if dog["level"]:
+                dog_text = f"看门狗 {dog['level']} 级 · 狗粮 {dog['price']} 果果/份"
+                if farm_time(dog["until"]) > farm_time(snapshot["serverUtc"]):
+                    expires = datetime.fromtimestamp(farm_time(dog["until"]), BEIJING).strftime("%m-%d %H:%M")
+                    dog_text += f" · 守护至 {expires}"
+            self.summary.set(f"农场 {snapshot['level']} 级 · 余额 {int(snapshot['balance']):,} 果果 · {dog_text}")
+        else:
+            self.summary.set("请先在 Hola 网页开通果果农场。")
+        note = data["status"]
+        if data["active"] and data["nextRun"]:
+            next_run = datetime.fromtimestamp(data["nextRun"], BEIJING).strftime("%m-%d %H:%M")
+            note = " · ".join(text for text in (note, f"下次检查 {next_run}（北京）") if text)
+        self.activity.set(note)
+        selection = self.tree.selection()
+        self.tree.delete(*self.tree.get_children())
+        self.plots = {str(plot["slot"]): plot for plot in snapshot["plots"]} if snapshot else {}
+        for slot, plot in self.plots.items():
+            offer = farm_land_offer(snapshot, plot)
+            cost = ""
+            if offer:
+                label = "升级" if plot["unlocked"] else "开垦"
+                cost = f"{label} {offer['price']} 果果 · 需农场 {offer['level']} 级"
+            mature = farm_time(plot["matureUtc"])
+            if mature:
+                when = "已成熟" if mature <= farm_time(snapshot["serverUtc"]) else datetime.fromtimestamp(mature, BEIJING).strftime("%m-%d %H:%M:%S")
+            else:
+                when = "—"
+            soil = plot["soilLevel"] if plot["unlocked"] else "未开垦"
+            crop = plot["crop"]["name"] if plot["crop"] else "—"
+            self.tree.insert("", "end", iid=slot, values=(slot, soil, crop, when, cost))
+        if selection and selection[0] in self.plots:
+            self.tree.selection_set(selection[0])
+        self.update_buttons()
+
+    def save(self):
+        """保存两种模式和开关。无输入，无返回值。"""
+        mode = next(mode for mode, label in FARM_MODES.items() if label == self.mode.get())
+        config = {"mode": mode, "crop": self.crops.get(self.crop.get(), "") if mode == "crop" else "",
+                  "feed": self.auto_feed.get(), "steal": self.steal.get()}
+        if mode == "crop" and not config["crop"]:
+            self.app.notice.set("请选择要种植的作物。")
+            return
+        active = self.data["active"]
+        if farm_enabled(config) and (not active or config != self.data["config"]):
+            details = []
+            if mode != "off":
+                details.append("缺种时会按需购买可购种子。")
+            if config["feed"]:
+                price = self.data["snapshot"]["rules"]["dogFoodPrice"]
+                details.append(f"守护期结束后会喂食，当前狗粮 {price} 果果/份。")
+            if config["steal"]:
+                fine = self.data["snapshot"]["rules"]["catchFine"]
+                details.append(f"邻居采摘被看门狗拦下时，当前规则扣 {fine} 果果。")
+            if not self.app.dialog.askyesno("启用农场自动操作", "\n".join(details), parent=self.app.root):
+                return
+        self.app.invoke("farm-settings", account=self.data["account"], config=config)
+
+    def run(self):
+        """执行一轮已保存的自动设置。无输入，无返回值。"""
+        self.app.invoke("farm-once", account=self.data["account"])
+
+    def reconcile(self):
+        """核对农场的一笔待确认请求。无输入，无返回值。"""
+        self.app.invoke("farm-reconcile", account=self.data["account"])
+
+    def confirm(self, action):
+        """确认单次手动操作。action 为无量纲动作名，费用单位为果果，无返回值。"""
+        snapshot = self.data["snapshot"]
+        if action == "FeedDog":
+            expected = farm_feed_offer(snapshot)
+            title, prompt = "喂狗", f"支付 {expected['price']} 果果购买一份狗粮并喂食？"
+        else:
+            _, expected = self.selected_offer()
+            if not expected or expected["action"] != action:
+                return
+            title = "开垦地块" if action == "Expand" else "升级土地"
+            prompt = f"支付 {expected['price']} 果果{title[:2]} {expected['slot']} 号地块（目标土壤 {expected['target']} 级）？"
+        if expected["reason"]:
+            self.app.notice.set(expected["reason"])
+            return
+        expected["version"] = str(snapshot["version"])
+        account = self.data["account"]
+        if self.app.dialog.askyesno(title, prompt, parent=self.app.root):
+            self.app.invoke("farm-feed" if action == "FeedDog" else "farm-land", account=account, expected=expected)
+
+
 class Desktop:
     """设置签到日期、查看报价和结果的 Windows 桌面界面。"""
 
@@ -1610,6 +2831,8 @@ class Desktop:
         self.show_makeup_history = False
         self.edit_id = None
         self.executor = ThreadPoolExecutor(max_workers=1)
+        self.read_executor = ThreadPoolExecutor(max_workers=2)
+        self.startup_wallet = None
         self.updates = SimpleQueue()
         self.busy = False
         self.poll_future = None
@@ -1620,13 +2843,15 @@ class Desktop:
         self.action_buttons = []
         self.origin = origin_setting()
         self.origin_text = tk.StringVar(root, f"{self.origin or '未设置站点'}  ·  北京时间 UTC+8")
+        self.release_text = tk.StringVar(root, f"本机 v{APP_VERSION} · 检查 GitHub 更新…")
+        self.release_url = GITHUB_URL + "/releases"
         self.notice = tk.StringVar(root, "设置早晚两个时段，保存草稿后从列表启用当天计划。")
         self.credential_status = tk.StringVar(root)
         self.balance_text = tk.StringVar(root, "余额待查询")
         self.cultivation_text = tk.StringVar(root, "刷新余额可查看今日耕种状态。")
         self.wallet_day = None
         self.cultivated_today = False
-        root.title("Hola 签到")
+        root.title(APP_NAME)
         root.geometry("1080x754")
         root.minsize(920, 620)
         root.configure(background="#edf2f5")
@@ -1639,6 +2864,8 @@ class Desktop:
         style.configure("Quiet.TLabel", foreground="#425b6a")
         style.configure("Balance.TLabel", font=("Microsoft YaHei UI", 22, "bold"), foreground="#176752")
         style.configure("TButton", padding=(10, 6))
+        style.configure("Link.TButton", font=("Microsoft YaHei UI", 9, "underline"), foreground="#176752",
+                        background="#edf2f5", relief="flat", borderwidth=0, padding=0)
         style.configure("Primary.TButton", background="#176752", foreground="white")
         style.map("Primary.TButton", background=[("disabled", "#6b827a"), ("active", "#0f5644")])
         style.configure("TNotebook.Tab", font=("Microsoft YaHei UI", 10), padding=(13, 6))
@@ -1658,10 +2885,16 @@ class Desktop:
 
         frame = ttk.Frame(root, padding=(22, 14))
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="Hola 签到", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(frame, text=APP_NAME, style="Title.TLabel").pack(anchor="w")
         settings = ttk.Frame(frame)
         settings.pack(fill="x", pady=(4, 12))
-        ttk.Label(settings, textvariable=self.origin_text, style="Quiet.TLabel", wraplength=400).pack(side="left")
+        links = ttk.Frame(settings)
+        links.pack(side="left")
+        ttk.Label(links, textvariable=self.origin_text, style="Quiet.TLabel", wraplength=390).pack(anchor="w")
+        ttk.Button(links, text=GITHUB_URL, style="Link.TButton", cursor="hand2",
+                   command=partial(webbrowser.open_new_tab, GITHUB_URL)).pack(anchor="w", pady=(2, 0))
+        ttk.Button(links, textvariable=self.release_text, style="Link.TButton", cursor="hand2",
+                   command=self.open_release).pack(anchor="w", pady=(2, 0))
         self.button(settings, "使用说明", self.open_help).pack(side="right")
         self.button(settings, "设置令牌", self.edit_token).pack(side="right", padx=(0, 6))
         self.button(settings, "设置站点", self.edit_origin).pack(side="right", padx=(0, 6))
@@ -1671,10 +2904,12 @@ class Desktop:
         self.tabs = ttk.Notebook(frame)
         self.tabs.pack(fill="both", expand=True)
         normal, makeup = ttk.Frame(self.tabs, padding=12), ttk.Frame(self.tabs, padding=12)
-        fruit = ttk.Frame(self.tabs, padding=12)
+        fruit, farm = ttk.Frame(self.tabs, padding=12), ttk.Frame(self.tabs, padding=12)
         self.tabs.add(normal, text="定时签到")
         self.tabs.add(makeup, text="历史补签")
+        self.tabs.add(farm, text="果果农场")
         self.tabs.add(fruit, text="果果账户")
+        self.tab_kinds = {str(normal): "normal", str(makeup): "makeup", str(farm): "farm", str(fruit): "fruit"}
         normal_form, makeup_form = ttk.Frame(normal), ttk.Frame(makeup)
         normal_form.pack(fill="x", pady=(0, 8))
         makeup_form.pack(fill="x", pady=(0, 8))
@@ -1703,8 +2938,11 @@ class Desktop:
         )
         self.trees = {"normal": self.add_list(normal, normal_actions, "normal"), "makeup": self.add_list(makeup, makeup_actions, "makeup")}
         self.add_fruit_page(fruit)
+        self.farm = FarmPanel(self, farm)
         ttk.Label(frame, textvariable=self.notice, style="Quiet.TLabel", wraplength=795).pack(anchor="w", pady=(8, 0))
         self.refresh()
+        self.load_startup_wallet()
+        self.read_async(latest_github_release, self.finish_release)
         self.root.after(2000, self.poll_visible)
 
     def add_fruit_page(self, parent):
@@ -1969,6 +3207,7 @@ class Desktop:
     def close(self):
         """关闭界面并释放后台线程池。无输入，无返回值。"""
         self.executor.shutdown(wait=False)
+        self.read_executor.shutdown(wait=False, cancel_futures=True)
         self.root.destroy()
 
     def selected(self):
@@ -1989,8 +3228,8 @@ class Desktop:
         return [self.jobs[row_id] for row_id in self.trees[kind].get_children() if row_id in self.checked[kind]]
 
     def active_kind(self):
-        """返回当前标签页的签到类型，标量字符串。无输入。"""
-        return ("normal", "makeup", "fruit")[self.tabs.index("current")]
+        """返回当前标签页标识，标量字符串。无输入。"""
+        return self.tab_kinds[self.tabs.select()]
 
     def active_tree(self):
         """返回当前计划列表的 Treeview 或 None。无输入，无物理单位。"""
@@ -2008,6 +3247,9 @@ class Desktop:
 
     def invoke(self, command, **inputs):
         """安排命令 command 在后台执行。inputs 为参数映射，无返回值。"""
+        if command in {"wallet", "cultivate"} and self.startup_wallet is not None:
+            self.discard_startup_wallet()
+            self.balance_text.set("余额待查询")
         self.busy = True
         self.poll_future = None  # 此前开始的轮询快照不覆盖新命令的结果。
         for button in self.action_buttons:
@@ -2023,7 +3265,7 @@ class Desktop:
         返回 (操作结果, N 条计划)。
         """
         result = operate(command, on_update=self.updates.put if observe else None, **inputs)
-        if command in FRUIT_COMMANDS:
+        if command in FRUIT_COMMANDS or command in FARM_COMMANDS:
             return result, None
         return result, result if command in {"list", "poll-makeup"} else operate("list")
 
@@ -2044,14 +3286,19 @@ class Desktop:
         for button in self.action_buttons:
             button.state(["!disabled"])
         self.update_fruit_buttons()
+        self.farm.update_buttons()
         try:
             result, rows = future.result()
+            if command in FARM_COMMANDS:
+                self.farm.render(command, result)
+                self.notice.set("")
+                return
             if command in FRUIT_COMMANDS:
                 self.finish_fruit(command, result)
                 return
         except (CheckinError, ValueError, OSError, sqlite3.Error, KeyError, TypeError) as exc:
             self.notice.set(str(exc))
-            self.dialog.showerror("Hola 签到", str(exc), parent=self.root)
+            self.dialog.showerror(APP_NAME, str(exc), parent=self.root)
             return
         focus_id = None
         if command in {"makeup-preview", "retry-makeup"}:
@@ -2100,6 +3347,8 @@ class Desktop:
         """轮询可见整单及本地状态，把变化应用到现有行。无输入，无返回值。"""
         self.root.after(2000, self.poll_visible)
         if self.busy:
+            return
+        if self.active_kind() == "farm" and self.farm.tick():
             return
         self.update_fruit_buttons()
         if self.poll_future is not None:
@@ -2177,6 +3426,70 @@ class Desktop:
         self.update_credential_badge()
         self.invoke("list")
 
+    def read_async(self, work, done, **inputs):
+        """执行后台读取。work 为读取函数，done 为界面回调，inputs 为参数映射，返回一个 Future 对象。"""
+        future = self.read_executor.submit(work, **inputs)
+        self.root.after(75, self.receive_read, future, done)
+        return future
+
+    def receive_read(self, future, done):
+        """在界面线程交付异步结果。future 为读取任务，done 为回调，无返回值。"""
+        if not future.done():
+            self.root.after(75, self.receive_read, future, done)
+        elif not future.cancelled():
+            done(future)
+
+    def load_startup_wallet(self):
+        """打开应用后使用当前站点和令牌读取一次余额。无输入，无返回值。"""
+        if not self.origin or not windows_setting("HOLA_API_TOKEN"):
+            return
+        try:
+            api = HolaApi(self.origin, module="fruit")
+        except (CheckinError, OSError):
+            self.balance_text.set("余额查询失败")
+            return
+        self.balance_text.set("余额查询中…")
+        self.startup_wallet = self.read_async(api.wallet, self.finish_startup_wallet)
+
+    def discard_startup_wallet(self):
+        """放弃旧账号或旧余额查询的结果。无输入，无返回值。"""
+        if self.startup_wallet is not None:
+            self.startup_wallet.cancel()
+            self.startup_wallet = None
+
+    def finish_startup_wallet(self, future):
+        """应用启动余额结果。future 为返回果果账户字典的任务，无返回值。"""
+        if future is not self.startup_wallet:
+            return
+        self.startup_wallet = None
+        try:
+            self.finish_fruit("wallet", future.result(), notify=False)
+        except (CheckinError, KeyError, OSError, TypeError, ValueError):
+            self.balance_text.set("余额查询失败")
+
+    def finish_release(self, future):
+        """显示 GitHub 版本检查。future 为返回发布标签与版本顺序的任务，无返回值。"""
+        try:
+            release = future.result()
+            if release is None:
+                status = "GitHub 暂无正式发布"
+            else:
+                tag, order = release
+                self.release_url = f"{GITHUB_URL}/releases/tag/{quote(tag, safe='')}"
+                if order > 0:
+                    status = f"发现更新 {tag}"
+                elif order == 0:
+                    status = "已是最新正式版"
+                else:
+                    status = f"GitHub 最新正式版 {tag}"
+        except (CheckinError, OSError, KeyError, TypeError, ValueError) as exc:
+            status = str(exc) if isinstance(exc, CheckinError) else "暂时无法检查 GitHub 更新"
+        self.release_text.set(f"本机 v{APP_VERSION} · {status}")
+
+    def open_release(self):
+        """在浏览器中打开显示的 GitHub 发布页。无输入，无返回值。"""
+        webbrowser.open_new_tab(self.release_url)
+
     def refresh_wallet(self):
         """向站点刷新果果余额和耕种状态。无输入，无返回值。"""
         self.invoke("wallet", origin=self.origin)
@@ -2239,8 +3552,8 @@ class Desktop:
         state = "今日已耕种" if done else "今日可耕种"
         self.cultivation_text.set(state if streak is None else f"{state} · 连续 {streak} 天")
 
-    def finish_fruit(self, command, result):
-        """渲染果果命令 command 的站点响应 result。无返回值。"""
+    def finish_fruit(self, command, result, notify=True):
+        """渲染果果响应。command 为命令名，result 含果果余额或流水，notify 控制余额成功提示，无返回值。"""
         if command == "statement":
             self.draw_ledger(result)
             self.notice.set("已更新果果流水。")
@@ -2251,7 +3564,8 @@ class Desktop:
                 cultivation = result.get("cultivation") or {}
                 if "cultivatedToday" in cultivation:
                     self.show_cultivation(cultivation, cultivation["cultivatedToday"] is True)
-                self.notice.set("已刷新果果余额。")
+                if notify:
+                    self.notice.set("已刷新果果余额。")
             else:
                 self.show_cultivation(result, True)
                 if result["alreadyCultivated"]:
@@ -2287,6 +3601,7 @@ class Desktop:
 
     def clear_fruit_view(self):
         """令牌更换时重置账户数据显示。无输入，无返回值。"""
+        self.discard_startup_wallet()
         self.balance_text.set("余额待查询")
         self.cultivation_text.set("刷新余额可查看今日耕种状态。")
         self.wallet_day = None
@@ -2311,7 +3626,7 @@ class Desktop:
             self.dialog.showerror("使用说明", f"找不到 {GUIDE_PATH.name}。", parent=self.root)
             return
         window = self.tk.Toplevel(self.root)
-        window.title("Hola 签到 · 使用说明")
+        window.title(f"{APP_NAME} · 使用说明")
         window.transient(self.root)
         window.geometry("720x610")
         text = ScrolledText(
@@ -2328,7 +3643,7 @@ class Desktop:
         from tkinter import simpledialog
 
         token = simpledialog.askstring(
-            "设置令牌", "输入 Hola 个人令牌。签到需要 checkin 权限，果果账户和每日耕种需要 fruit 权限。",
+            "设置令牌", "输入 Hola 个人令牌。签到需要 checkin 权限，果果账户需要 fruit 权限，果果农场需要 farm 权限。",
             show="●", parent=self.root,
         )
         if token is None:
@@ -2342,6 +3657,7 @@ class Desktop:
             self.dialog.showerror("设置令牌", "无法写入当前 Windows 用户的令牌设置。", parent=self.root)
             return
         self.clear_fruit_view()
+        self.farm.clear()
         self.update_credential_badge()
         self.notice.set("令牌已保存。")
 
@@ -2363,6 +3679,7 @@ class Desktop:
         self.origin = address
         self.origin_text.set(f"{address}  ·  北京时间 UTC+8")
         self.clear_fruit_view()
+        self.farm.clear()
         self.notice.set("站点地址已保存。")
 
     def remember_cost(self, *_trace):
@@ -2525,6 +3842,14 @@ def launch_desktop():
     from tkinter import messagebox, ttk
 
     window = tk.Tk()
+    if os.name == "nt" and ICON_PATH.is_file():
+        try:
+            # 为主窗口显式指定任务栏图标，并为后续对话框设定默认值。
+            icon_file = str(ICON_PATH)
+            window.iconbitmap(default=icon_file)
+            window.iconbitmap(icon_file)
+        except tk.TclError:
+            pass
     Desktop(window, tk, ttk, messagebox)
     window.mainloop()
 
@@ -2535,10 +3860,13 @@ def main(argv=None):
     if not argv:
         launch_desktop()
         return 0
-    worker = argv[0] == "_run"
+    worker = argv[0] in {"_run", "_farm-run"}
     try:
         if worker:
-            operate("_run", plan_id=argv[1], revision=int(argv[2]))
+            if argv[0] == "_farm-run":
+                operate("_farm-run")
+            else:
+                operate("_run", plan_id=argv[1], revision=int(argv[2]))
             return 0
         if sys.stdout is not None:
             sys.stdout.reconfigure(encoding="utf-8")
