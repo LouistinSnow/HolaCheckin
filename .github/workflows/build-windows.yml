@@ -1,0 +1,29 @@
+name: Build Windows EXE
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Check Python syntax
+        run: python -m py_compile hola_checkin.py HolaCheckin.pyw
+      - name: Install PyInstaller
+        run: python -m pip install "PyInstaller==6.22.3"
+      - name: Build HolaCheckin.exe
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name HolaCheckin --add-data "HolaCheckin-使用说明.txt:." hola_checkin.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HolaCheckin-Windows
+          path: dist/HolaCheckin.exe
+          if-no-files-found: error
