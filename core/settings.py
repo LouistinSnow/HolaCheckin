@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 SCRIPT = Path(__file__).resolve().parents[1] / "hola_checkin.py"
 APP_NAME = "Hola"
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.3.0"
 GITHUB_REPO = "LouistinSnow/HolaCheckin"
 GITHUB_URL = f"https://github.com/{GITHUB_REPO}"
 FROZEN = getattr(sys, "frozen", False)
@@ -35,7 +35,7 @@ APP_PREFERENCES = r"Software\HolaCheckin"
 WINDOW_PREFERENCES = APP_PREFERENCES + r"\TimeWindows"
 FARM_ROOT = "/api/farm/"
 FARM_MODES = {"off": "暂停种植", "orders": "订单交付", "crop": "指定作物"}
-FARM_DEFAULTS = {"mode": "off", "crop": "", "feed": False, "steal": False}
+FARM_DEFAULTS = {"mode": "off", "crop": "", "spareCrop": "", "feed": False, "steal": False}
 FARM_COMMANDS = {
     "farm-status",
     "farm-settings",

@@ -4,9 +4,10 @@ import tkinter as tk
 from tkinter import ttk
 
 import customtkinter as ctk
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 from core.settings import ICON_PATH
+from ui.dpi import FONT, font, on_scale, px, watch_dpi
 
 INK = "#162f2b"
 SUB = "#506862"
@@ -18,19 +19,23 @@ BG = "#f2f6f4"
 BLUE = "#185cb4"
 GOLD = "#a65b06"
 RED = "#b63f35"
-FONT = "Microsoft YaHei UI"
 
 
 def setup(root):
     """设置窗口 root（单个 Tk 对象）的公共样式。无返回值，无单位。"""
     ctk.set_appearance_mode("light")
-    ctk.deactivate_automatic_dpi_awareness()
+    watch_dpi(root)
     root.configure(bg=BG)
+    ttk.Style(root).theme_use("clam")
+    on_scale(root, lambda: configure_styles(root))
+
+
+def configure_styles(root):
+    """让原生表格、日期菜单和输入控件与圆角按钮使用同一布局尺寸。"""
     style = ttk.Style(root)
-    style.theme_use("clam")
     style.configure(
         ".",
-        font=(FONT, -14),
+        font=font(root),
         background=PAPER,
         foreground=INK,
         bordercolor=LINE,
@@ -39,18 +44,23 @@ def setup(root):
         focuscolor=GREEN,
     )
     style.configure("Quiet.TLabel", foreground=SUB)
-    style.configure("Balance.TLabel", font=(FONT, -30, "bold"), foreground=GREEN)
-    style.configure("PickerTitle.TLabel", font=(FONT, -17, "bold"))
-    style.configure("TButton", background=PAPER, padding=(10, 6), relief="flat", borderwidth=1)
+    root.option_add("*TCombobox*Listbox.font", font(root))
+    style.configure("PickerTitle.TLabel", font=font(root, 17, True))
+    style.configure("TButton", background=PAPER, padding=(px(9), px(6)), relief="flat", borderwidth=1)
     style.map("TButton", background=[("active", MINT)], foreground=[("disabled", "#9ba7a3")])
     for name, bg, fg, active in (("Primary", GREEN, PAPER, "#06523e"), ("Picked", MINT, GREEN, "#c2eddb")):
-        style.configure(name + ".TButton", background=bg, foreground=fg, padding=(7, 5))
-        style.map(name + ".TButton", background=[("active", active)])
-    style.configure("Picker.TButton", padding=(6, 5))
+        style.configure(name + ".TButton", background=bg, foreground=fg, padding=(px(8), px(6)))
+        style.map(name + ".TButton", background=[("disabled", BG), ("active", active)])
+    style.configure("Picker.TButton", padding=(px(6), px(5)))
+    style.configure("Clock.TButton", padding=px(7), width=0, background="#eef8f3")
+    style.map("Clock.TButton", background=[("disabled", BG), ("active", MINT)])
+    root.option_add("*TEntry.font", font(root))
+    root.option_add("*TCombobox.font", font(root))
     for typ in ("TEntry", "TCombobox", "TSpinbox"):
-        style.configure(typ, fieldbackground=PAPER, padding=(8, 6), arrowsize=14)
+        style.configure(typ, fieldbackground=PAPER, padding=(px(6), px(6)), arrowsize=px(14))
         style.map(
             typ,
+            foreground=[("disabled", "#91a39c")],
             fieldbackground=[("readonly", PAPER), ("disabled", BG)],
             bordercolor=[("focus", GREEN)],
             selectbackground=[("readonly", PAPER)],
@@ -58,19 +68,19 @@ def setup(root):
         )
     style.configure(
         "Treeview",
-        rowheight=43,
+        rowheight=px(43),
         background=PAPER,
         fieldbackground=PAPER,
         borderwidth=0,
-        font=(FONT, -14),
+        font=font(root),
         relief="flat",
     )
     style.configure(
         "Treeview.Heading",
-        font=(FONT, -13, "bold"),
+        font=font(root, 13, True),
         background="#edf3f0",
         foreground=SUB,
-        padding=(6, 9),
+        padding=(px(5), px(9)),
         relief="flat",
         borderwidth=0,
     )
@@ -80,7 +90,7 @@ def setup(root):
         background="#d8e3df",
         troughcolor=PAPER,
         arrowcolor=SUB,
-        arrowsize=11,
+        arrowsize=px(11),
         borderwidth=0,
     )
     style.configure("TCheckbutton", background=PAPER, foreground=INK, padding=4)
@@ -93,7 +103,8 @@ def panel(parent, pad=14):
         parent, fg_color=PAPER, corner_radius=12, border_color=LINE, border_width=1, bg_color=BG
     )
     body = tk.Frame(shell, bg=PAPER)
-    body.pack(fill="both", expand=True, padx=pad, pady=pad)
+    body.pack(fill="both", expand=True)
+    on_scale(body, lambda: body.pack_configure(padx=px(pad), pady=px(pad)))
     body.shell = shell
     return body
 
@@ -106,7 +117,7 @@ def label(parent, text="", size=14, color=INK, bold=False, bg=PAPER, **kwargs):
         bg=bg,
         fg=color,
         anchor="w",
-        font=(FONT, -size, "bold" if bold else "normal"),
+        font=font(parent, size, bold),
         **kwargs,
     )
 
@@ -122,13 +133,13 @@ class Action(ctk.CTkButton):
             command=command,
             width=width or max(44, 16 * len(text) + 24),
             height=34,
-            corner_radius=7,
+            corner_radius=9,
             font=(FONT, 14, "bold" if primary else "normal"),
             fg_color=GREEN if primary else PAPER,
             hover_color="#045340" if primary else "#e7f6ef",
             border_width=0 if primary else 1,
             border_color="#ccdcd5",
-            bg_color=PAPER,
+            bg_color=parent.cget("bg") if isinstance(parent, tk.Frame) else PAPER,
             text_color=PAPER if primary else INK,
             text_color_disabled="#96aaa2",
             **kwargs,
@@ -144,11 +155,86 @@ class Action(ctk.CTkButton):
 def logo(parent):
     """输入 parent 为父控件，返回保留原始图标的单个标签。无物理单位。"""
     icon = label(parent, "H", 23, GREEN, True)
-    if ICON_PATH.is_file():
+    def render():
         with Image.open(ICON_PATH) as im:
-            icon.image = ImageTk.PhotoImage(im.convert("RGBA").resize((38, 38), Image.Resampling.LANCZOS))
+            icon.image = ImageTk.PhotoImage(im.convert("RGBA").resize((px(38), px(38)), Image.Resampling.LANCZOS))
         icon.configure(image=icon.image, text="")
+    if ICON_PATH.is_file():
+        on_scale(icon, render)
     return icon
+
+
+def symbol(widget, kind):
+    """按显示器分辨率绘制图标，避免依赖系统字体中的钟表和日月字符。"""
+    def render():
+        image = Image.new("RGBA", (80, 80))
+        pen = ImageDraw.Draw(image)
+        if kind == "clock":
+            pen.ellipse((7, 7, 73, 73), outline=GREEN, width=6)
+            pen.line((40, 19, 40, 40, 55, 50), fill=GREEN, width=6)
+        elif kind == "morning":
+            pen.ellipse((21, 21, 59, 59), fill="#dc8a16")
+            for dx, dy in ((0, 1), (1, 0), (0.7, 0.7), (0.7, -0.7)):
+                for side in (-1, 1):
+                    pen.line((40+dx*26*side, 40+dy*26*side, 40+dx*38*side, 40+dy*38*side),
+                             fill="#dc8a16", width=6)
+        else:
+            pen.ellipse((6, 7, 72, 73), fill="#645aaa")
+            pen.ellipse((28, -6, 82, 51), fill=(0, 0, 0, 0))
+        widget.image = ImageTk.PhotoImage(image.resize((px(18), px(18)), Image.Resampling.LANCZOS))
+        if kind == "clock":
+            dimmed = Image.new("RGBA", image.size, "#abb9b3")
+            dimmed.putalpha(image.getchannel("A"))
+            widget.disabled_image = ImageTk.PhotoImage(dimmed.resize((px(18), px(18)), Image.Resampling.LANCZOS))
+            widget.configure(image=(widget.image, "disabled", widget.disabled_image), compound="image")
+        else:
+            widget.configure(image=widget.image, compound="left")
+    on_scale(widget, render)
+
+
+def toggle_switch(parent, variable, text=""):
+    """保留键盘切换和布尔变量绑定，用独立绘制的圆角滑块表示开关状态。"""
+    control = tk.Checkbutton(
+        parent, text=("  " + text) if text else "", variable=variable, indicatoron=False, compound="left",
+        bg=PAPER, fg=INK, selectcolor=PAPER, activebackground=PAPER, activeforeground=GREEN,
+        font=font(parent), borderwidth=0, relief="flat", offrelief="flat", cursor="hand2",
+        padx=0, pady=0, highlightthickness=1, highlightbackground=PAPER, highlightcolor=GREEN
+    )
+
+    def render():
+        icons = []
+        for enabled in (False, True):
+            image = Image.new("RGBA", (160, 88))
+            pen = ImageDraw.Draw(image)
+            pen.rounded_rectangle((0, 0, 159, 87), 44, fill=GREEN if enabled else "#a1b3ac")
+            x = 81 if enabled else 10
+            pen.ellipse((x, 10, x+68, 78), fill=PAPER)
+            icons.append(ImageTk.PhotoImage(image.resize((px(40), px(22)), Image.Resampling.LANCZOS)))
+        control.icons = icons
+        control.configure(image=icons[0], selectimage=icons[1])
+
+    on_scale(control, render)
+    return control
+
+
+def row_hover(tree):
+    """鼠标悬停时只重绘前后两行，保留复选、隔行和选中状态。"""
+    current = None
+    tree.tag_configure("hover", background="#e8f6ef")
+
+    def move(event):
+        nonlocal current
+        row = tree.identify_row(event.y) if event.type == tk.EventType.Motion else ""
+        if current == row:
+            return
+        if current and tree.exists(current):
+            tree.tk.call(tree, "tag", "remove", "hover", current)
+        current = row
+        if row:
+            tree.tk.call(tree, "tag", "add", "hover", row)
+
+    tree.bind("<Motion>", move, add="+")
+    tree.bind("<Leave>", move, add="+")
 
 
 class Navigation:
@@ -175,6 +261,9 @@ class Navigation:
                 bg=PAPER,
             )
             line = tk.Frame(group, height=3, bg=PAPER)
+            on_scale(line, lambda bar=line: bar.configure(height=px(3)))
+            button.bind("<Enter>", lambda e: e.widget.configure(bg="#f0faf6"))
+            button.bind("<Leave>", lambda e: e.widget.configure(bg=PAPER))
             line.pack(side="bottom", fill="x")
             button.pack(fill="y", expand=True)
             self.buttons.append((button, line))
@@ -191,7 +280,7 @@ class Navigation:
             self.pages[index].pack(fill="both", expand=True)
             for i, (button, line) in enumerate(self.buttons):
                 button.configure(
-                    fg=GREEN if i == index else SUB, font=(FONT, -16, "bold" if i == index else "normal")
+                    fg=GREEN if i == index else SUB, font=font(button, 16, i == index)
                 )
                 line.configure(bg=GREEN if i == index else PAPER)
             if old is not None:
@@ -210,9 +299,15 @@ def table(parent, columns, height=6, many=False):
         show="headings",
         selectmode="extended" if many else "browse",
     )
+    row_hover(tree)
     for key, title, width in columns:
         tree.heading(key, text=title, anchor="w")
-        tree.column(key, width=width, minwidth=45, stretch=True)
+        tree.column(key, width=px(width), minwidth=px(45), stretch=True)
+    def size_columns():
+        for key, _, width in columns:
+            fixed = key in ("check", "menu")
+            tree.column(key, width=px(44 if fixed else width), minwidth=px(44 if fixed else 45))
+    on_scale(tree, size_columns)
     scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
     tree.configure(yscrollcommand=scroll.set)
     scroll.pack(side="right", fill="y")

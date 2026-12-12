@@ -5,13 +5,14 @@ from functools import partial
 from time import monotonic, time as epoch_now
 import tkinter as tk
 from tkinter import simpledialog, ttk
-import customtkinter as ctk
 
 from core.farm import farm_enabled, farm_feed_offer, farm_land_offer, farm_time, load_farm_settings
 from core.manual import action_preview, order_shortages, steal_reason, trade_quantity
 from core.settings import BEIJING, FARM_MODES, CheckinError
 from ui.plots import PlotGrid, SeedGrid, status
-from ui.theme import Action, label, panel, table, GREEN, SUB, PAPER, GOLD, INK, BG, FONT
+from ui.dpi import font, px
+from ui.notices import NoticeBar, show_details
+from ui.theme import Action, label, panel, table, toggle_switch, GREEN, SUB, PAPER, GOLD, INK, BG
 
 SECTIONS = {
     "plots": "我的农场",
@@ -61,12 +62,14 @@ class FarmPanel:
         self.nav = tk.Frame(card, bg=PAPER)
         self.nav.pack(fill="x")
         self.description = label(card, textvariable=self.summary, size=13, color=SUB)
+        self.description.configure(justify="left")
+        self.description.bind("<Configure>", lambda e: self.description.configure(wraplength=max(1, e.width - 6)))
         self.description.pack(fill="x", pady=(10, 4))
         self.actions = tk.Frame(card, bg=PAPER)
         self.actions.pack(fill="x", pady=(4, 9))
         self.bottom = tk.Frame(card, bg=PAPER)
         self.bottom.pack(side="bottom", fill="x", pady=(7, 0))
-        self.tipline = label(card, textvariable=self.tip, size=13, color=GREEN, wraplength=930)
+        self.tipline = NoticeBar(card, self.tip)
         self.tipline.pack(side="bottom", fill="x", pady=(6, 0))
         self.content = tk.Frame(card, bg=PAPER)
         self.content.pack(fill="both", expand=True)
@@ -75,6 +78,7 @@ class FarmPanel:
     def clear(self):
         """清空原账号所有地块、订单、访问对象和种植选择。无输入，无返回值。"""
         self.data, self.tree, self.section, self.page = None, None, "plots", 1
+        self.last_notice = ""
         self.owner, self.suggest, self.shortage = None, None, 0
         self.shop_list = False
         self.neighbor_filter = False
@@ -174,7 +178,7 @@ class FarmPanel:
         config = d["config"]
         lines = [
             ("自动托管中" if d["active"] else "手动操作，托管已暂停"),
-            FARM_MODES[config["mode"]]
+            self.mode_title()
             + (" · 自动喂狗" if config["feed"] else "")
             + (" · 邻居采摘" if config["steal"] else ""),
         ]
@@ -185,7 +189,16 @@ class FarmPanel:
             lines.append("后台检查已逾期。可点「立即检查」，并在托管设置中重新保存以更新 Windows 任务。")
         if d["status"]:
             lines.extend(("", d["status"]))
-        self.app.dialog.showinfo("托管状态", "\n".join(lines), parent=self.root)
+        show_details(self.root, "托管状态", "\n".join(lines))
+
+    def mode_title(self):
+        config = self.data["config"]
+        title = FARM_MODES[config["mode"]]
+        code = config.get("spareCrop") if config["mode"] == "orders" else config.get("crop")
+        if code:
+            name = next((c["name"] for c in self.s["rules"]["crops"] if c["code"] == code), code)
+            title += (" · 空地种植 " if config["mode"] == "orders" else " · ") + name
+        return title
 
     def render(self, command, data):
         """接收命令结果。输入 command 为命令名、data 为视图或动作回执（费用单位果果）。无返回值。"""
@@ -271,59 +284,109 @@ class FarmPanel:
         )
         if d["active"] and d["nextRun"]:
             summary += "    ·    下次检查 " + datetime.fromtimestamp(d["nextRun"], BEIJING).strftime("%H:%M:%S")
+        if d["active"]:
+            summary = self.mode_title() + "    ·    " + summary
         self.summary.set(summary)
         self.tip.set("上次操作待核对，请核对后继续。" if d["pending"] else "已开启自动托管，暂停全部后可手动操作。" if d["active"] else "")
         getattr(self, "show_" + self.section)()
-        if d["status"]:
-            self.app.notice.set(d["status"][:125])
+        if d["status"] and self.app.active_kind() == "farm" and self.app.notice.get() in ("", self.last_notice):
+            self.last_notice = d["status"]
+            self.app.notice.set(self.last_notice)
 
     def settings(self):
-        """打开托管配置，继承上次选项。无输入，无返回值。"""
+        """按种植模式展示相关字段，切换选项不会在确认前改变托管状态。"""
         win = tk.Toplevel(self.root, bg=PAPER)
         win.title("自动托管设置")
         win.transient(self.root)
-        win.grab_set()
-        body = ttk.Frame(win, padding=22)
-        body.pack()
+        win.bind("<Escape>", lambda _: win.destroy())
+        win.resizable(False, False)
+        body = ttk.Frame(win, padding=px(20))
+        body.pack(fill="both", expand=True)
         config = self.data["config"]
-        crops = {f"{c['name']} · {c['code']}": c["code"] for c in self.s["rules"]["crops"] if c["enabled"]}
+        crops = {
+            f"{c['name']} · {c['code']}": c["code"] for c in self.s["rules"]["crops"]
+            if c["enabled"] and int(c["requiredLevel"]) <= int(self.s["level"])
+        }
+
+        def choice(field):
+            return tk.StringVar(win, next((k for k, v in crops.items() if v == config.get(field)), ""))
+
+        def switch(text, var, row):
+            toggle = toggle_switch(body, var, text)
+            toggle.grid(row=row, column=0, sticky="w", pady=px(7))
+            return toggle
+
         mode = tk.StringVar(win, FARM_MODES[config["mode"]])
-        crop = tk.StringVar(win, next((k for k, v in crops.items() if v == config["crop"]), ""))
+        crop, spare = choice("crop"), choice("spareCrop")
+        fill = tk.BooleanVar(win, bool(config.get("spareCrop")))
         feed, steal = tk.BooleanVar(win, config["feed"]), tk.BooleanVar(win, config["steal"])
-        for title, var, choices in (("种植模式", mode, tuple(FARM_MODES.values())), ("指定作物", crop, tuple(crops))):
-            label(body, title, 13, SUB).pack(anchor="w", pady=4)
-            ttk.Combobox(body, textvariable=var, values=choices, state="readonly", width=32).pack(
-                fill="x", pady=(0, 9)
-            )
-        for text, var in (("自动喂狗", feed), ("邻居采摘", steal)):
-            ctk.CTkSwitch(
-                body, text=text, variable=var, font=(FONT, 14), progress_color=GREEN, text_color=INK
-            ).pack(anchor="w", pady=8)
-        Action(body, "保存并启用", partial(self.confirm_config, win, mode, crop, crops, feed, steal), True).pack(
-            fill="x", pady=(12, 0)
-        )
+        label(body, "种植模式", 15, INK, True).grid(row=0, column=0, sticky="w", pady=(0, px(6)))
+        ttk.Combobox(body, textvariable=mode, values=tuple(FARM_MODES.values()), font=font(win),
+                     state="readonly", width=35).grid(row=1, column=0, sticky="ew", pady=(0, px(5)))
+        toggle = switch("剩余空地自动种植", fill, 2)
+        caption = label(body, size=13, color=SUB)
+        caption.grid(row=3, column=0, sticky="w", pady=px(4))
+        picker = ttk.Combobox(body, values=tuple(crops), state="readonly", font=font(win))
+        picker.grid(row=4, column=0, sticky="ew")
+        note = label(body, "先满足订单，再种空地。仅出售空地收成中未预留的部分。", 13, GREEN,
+                     wraplength=px(306), justify="left")
+        note.grid(row=5, column=0, sticky="w", pady=px(7))
+        ttk.Separator(body).grid(row=6, column=0, sticky="ew", pady=px(10))
+        switch("自动喂狗", feed, 7)
+        switch("邻居采摘", steal, 8)
 
-    def confirm_config(self, win, mode, crop, crops, feed, steal):
-        """输入 win 为设置窗口，mode、crop、feed、steal 为选择变量，crops 为作物编码映射，均无单位。无返回值。"""
-        code = next(k for k, v in FARM_MODES.items() if v == mode.get())
-        config = dict(
-            mode=code,
-            crop=crops.get(crop.get(), "") if code == "crop" else "",
-            feed=feed.get(),
-            steal=steal.get(),
-        )
-        if code == "crop" and not config["crop"]:
-            self.app.dialog.showinfo("指定作物", "请选择要种植的作物。", parent=win)
-            return
-        win.destroy()
-        self.save_config(config)
+        def update_fields(*_):
+            orders = mode.get() == FARM_MODES["orders"]
+            visible = mode.get() == FARM_MODES["crop"] or orders and fill.get()
+            if orders:
+                toggle.grid()
+            else:
+                toggle.grid_remove()
+            if orders and fill.get():
+                note.grid()
+            else:
+                note.grid_remove()
+            if visible:
+                caption.configure(text="空地种植作物" if orders else "指定作物")
+                picker.configure(textvariable=spare if orders else crop)
+                caption.grid()
+                picker.grid()
+            else:
+                caption.grid_remove()
+                picker.grid_remove()
 
-    def save_config(self, config):
-        """输入 config 为托管配置字典，费用单位为果果。确认后保存，无返回值。"""
+        def confirm():
+            code = next(k for k, v in FARM_MODES.items() if v == mode.get())
+            use_spare = code == "orders" and fill.get()
+            selected = crops.get((spare if use_spare else crop).get(), "")
+            if (code == "crop" or use_spare) and not selected:
+                self.app.dialog.showinfo("种植设置", "请选择已解锁的作物。", parent=win)
+                return
+            settings = dict(mode=code, crop=selected if code == "crop" else "",
+                            spareCrop=selected if use_spare else "", feed=feed.get(), steal=steal.get())
+            if self.save_config(settings, win):
+                win.destroy()
+
+        mode.trace_add("write", update_fields)
+        fill.trace_add("write", update_fields)
+        update_fields()
+        actions = tk.Frame(body, bg=PAPER)
+        actions.grid(row=9, column=0, sticky="ew", pady=(px(13), 0))
+        Action(actions, "保存并启用", confirm, True).pack(side="right")
+        Action(actions, "取消", win.destroy).pack(side="right", padx=px(8))
+        win.grab_set()
+        return win
+
+    def save_config(self, config, parent=None):
+        """确认自动购种和出售范围后再启动，暂停时仍保留原配置。"""
         rules = self.s["rules"]
         text = [FARM_MODES[config["mode"]]]
         if config["mode"] == "orders":
             text.append("将逐单接受可完成的委托，按合计缺口种植，库存足够时自动交付。")
+            code = config.get("spareCrop")
+            if code:
+                name = next((c["name"] for c in rules["crops"] if c["code"] == code), code)
+                text.append(f"空地自动种植{name}，成熟后保留订单所需库存，出售其余空地收成并重种。")
         if config["mode"] != "off":
             text.append("种子不足时将自动购买可购种子。")
         if config["feed"]:
@@ -332,8 +395,11 @@ class FarmPanel:
             text.append(f"自动采摘，被拦截扣 {rules['catchFine']} 果果。")
         if not farm_enabled(config):
             self.app.invoke("farm-pause", account=self.data["account"])
-        elif self.app.dialog.askyesno("确认自动托管", "\n".join(text), parent=self.root):
+        elif self.app.dialog.askyesno("确认自动托管", "\n".join(text), parent=parent or self.root):
             self.app.invoke("farm-settings", account=self.data["account"], config=config)
+        else:
+            return False
+        return True
 
     def reconcile(self):
         """用户确认后按原编号核对手动或托管操作。无输入，无返回值。"""
@@ -387,8 +453,8 @@ class FarmPanel:
         if result["failure"]:
             messages.append(result["failure"])
         summary = "\n".join(messages)
-        self.app.notice.set(summary[:140])
-        self.app.dialog.showinfo("农场回执", summary[:750], parent=self.root)
+        self.app.notice.set(summary)
+        show_details(self.root, "农场回执", summary)
 
     def listing(self, columns, rows, select=None, tag=None):
         """输入 columns 为表头与像素宽度，rows 为 N 对原始记录及显示值，select 为可选回调，tag 为样式回调。无返回值。"""

@@ -505,6 +505,156 @@ class FarmTests(TestCase):
         self.assertEqual(posts[2]["itemId"], batch["id"])
         self.assertEqual(farm.state["sales"]["2:carrot"]["quantity"], 2)
 
+    def test_order_spare_cycle_tracks_seasons_and_reserves_stock(self):
+        """同品种订单、旧季和空地分别记账。两轮巡查后仅出售空地当季的非预留收成。"""
+        farm, s, board = self.farm, self.farm.snapshot, self.data["board"]
+        farm.config = dict(FARM_DEFAULTS, mode="orders", spareCrop="carrot")
+        s["plots"] = [dict(s["plots"][4], slot=i) for i in (1, 2, 3)]
+        crop = s["rules"]["crops"][0]
+        batch = dict(self.data["seeds"][0], quantity=2)
+        owned = dict(self.data["produce"][0], quantity=10, reservedQuantity=10)
+        board["items"] = board["items"][:1]
+        order = board["items"][0]
+        order.update(canDeliver=False)
+        order["items"][0].update(quantity=18, owned=10)
+        posts = []
+
+        def request(method, endpoint, query=None, body=None):
+            if method == "GET":
+                if endpoint.endswith("inventory"):
+                    return 200, dict(page=1, seeds=[batch.copy()], seedTotal=1, produceGroupTotal=1,
+                                     produceGroups=[owned.copy()])
+                return 200, deepcopy(board if endpoint.endswith("orders") else s)
+            fields = json.loads(body)
+            posts.append(fields)
+            action = fields["action"]
+            reply = {"succeeded": True}
+            if action == "Plant":
+                for slot in fields["slots"]:
+                    p = s["plots"][slot - 1]
+                    self.assertIsNone(p["crop"])
+                    p.update(crop=crop, seasonId=f"new-{slot}", matureUtc="2026-12-12T08:00:00Z")
+                    batch["quantity"] -= 1
+                    self.assertGreaterEqual(batch["quantity"], 0)
+            elif action == "BuySeeds":
+                batch["quantity"] += fields["quantity"]
+                reply.update(seedBatchId="batch")
+            elif action == "Harvest":
+                for slot in fields["slots"]:
+                    s["plots"][slot - 1].update(crop=None, seasonId=None, matureUtc=None)
+                reply["quantity"] = 8 * len(fields["slots"])
+                owned["quantity"] += reply["quantity"]
+                order["items"][0].update(owned=owned["quantity"])
+            elif action == "Sell":
+                self.assertTrue(fields["preserveOrderProduce"])
+                self.assertFalse(fields["saleGroup"]["stolen"])
+                owned["quantity"] -= fields["quantity"]
+                reply.update(saleAmount=fields["quantity"] * 2)
+            else:
+                self.fail(action)
+            return 200, reply
+
+        self.api.request.side_effect = request
+        farm.run()
+        self.assertEqual([p["slots"] for p in posts if p["action"] == "Plant"], [[1], [2], [3]])
+        self.assertEqual(farm.state["sparePlots"], {"2": "new-2", "3": "new-3"})
+        s["serverUtc"] = "2026-12-12T08:05:00Z"
+        s["plots"][2]["seasonId"] = "manually-replanted"
+        owned.update(reservedQuantity=29)
+        order["items"][0].update(quantity=29)
+        posts.clear()
+        farm = Farm(self.api, {"active": None, "accounts": {
+            farm.account: dict(deepcopy(farm.state), config=farm.config)
+        }})
+        farm.save = Mock()
+        farm.run()
+        self.assertEqual([p["slots"] for p in posts if p["action"] == "Harvest"], [[1, 3], [2]])
+        self.assertEqual([p["quantity"] for p in posts if p["action"] == "Sell"], [5])
+        self.assertEqual(owned["quantity"], 29)
+        self.assertEqual(farm.state["sales"]["spare:2:carrot"]["quantity"], 3)
+        self.assertEqual(posts[-1]["slots"], [1, 2, 3])
+        self.assertIn("出售收入 10 果果", farm.state["status"])
+
+    def test_order_spare_off_and_blocked(self):
+        """旧版配置不补种，订单缺种时保留土地，订单板异常时不卖不种空地。"""
+        farm = self.farm
+        farm.config = dict(mode="orders", crop="", feed=False, steal=False)
+        farm.harvest = Mock()
+        farm.refresh = Mock()
+        farm.send = Mock()
+        farm.inventory = Mock(return_value=([], {}))
+        board = self.data["board"]
+        board["items"] = []
+        farm.read = Mock(return_value=board)
+        farm.own_crops()
+        farm.send.assert_not_called()
+        farm.config["spareCrop"] = "tomato"
+        board["enabled"] = False
+        farm.own_crops()
+        farm.send.assert_not_called()
+        board["enabled"] = True
+        crop = dict(farm.snapshot["rules"]["crops"][0], orderOnly=True)
+        farm.order_needs = Mock(return_value=[(crop, 32)])
+        farm.orders_ready = True
+        farm.own_crops()
+        farm.send.assert_not_called()
+
+    def test_spare_no_orders_and_no_money(self):
+        farm = self.farm
+        farm.config.update(mode="orders", spareCrop="carrot")
+        farm.snapshot["plots"] = farm.snapshot["plots"][4:]
+        farm.snapshot["balance"] = 0
+        farm.read = Mock(return_value=dict(self.data["board"], items=[]))
+        farm.refresh = Mock()
+        farm.inventory = Mock(return_value=([], {}))
+        farm.send = Mock(return_value={"succeeded": True})
+        farm.own_crops()
+        farm.send.assert_not_called()
+        self.assertIn("余额不足", farm.messages[-1])
+        farm.inventory.return_value = (self.data["seeds"], {})
+        farm.own_crops()
+        self.assertEqual(farm.send.call_args.args, ("Plant",))
+        self.assertEqual(farm.send.call_args.kwargs["slots"], [5])
+
+    def test_spare_config_validation_and_change(self):
+        farm = self.farm
+        old = dict(FARM_DEFAULTS, mode="orders", spareCrop="carrot")
+        farm.state.update(config=old, sparePlots={"1": "old"}, sales={"spare:2:carrot": {}, "2:carrot": {}})
+        with (
+            patch("core.farm.farm_lock", return_value=nullcontext()),
+            patch("core.farm.origin_setting", return_value=self.api.origin),
+            patch("core.farm.load_farm_settings", return_value=farm.settings),
+            patch("core.farm.save_farm_settings"),
+            patch("core.farm.WindowsScheduler") as scheduler,
+            patch("core.farm.HolaApi", return_value=self.api),
+        ):
+            locked = dict(old, spareCrop="corn")
+            farm.snapshot["rules"]["crops"][2]["requiredLevel"] = 99
+            with self.assertRaisesRegex(CheckinError, "已解锁"):
+                operate_farm("farm-settings", account=farm.account, config=locked)
+            scheduler.return_value.register_farm.assert_not_called()
+            operate_farm("farm-resume", account=farm.account)
+            self.assertEqual(farm.state["sparePlots"], {"1": "old"})
+            new = dict(old, spareCrop="tomato")
+            view = operate_farm("farm-settings", account=farm.account, config=new)
+            self.assertEqual(view["config"]["spareCrop"], "tomato")
+            self.assertNotIn("sparePlots", farm.state)
+            self.assertEqual(farm.state["sales"], {"2:carrot": {}})
+
+    def test_spare_pending_change_and_long_status(self):
+        farm = self.farm
+        farm.config.update(mode="orders", spareCrop="carrot")
+        self.api.request.side_effect = CheckinError("超时")
+        with self.assertRaisesRegex(CheckinError, "待核对"):
+            farm.send("Plant", feature="own", guard={"spareCrop": "carrot"}, slots=[5], itemId="batch")
+        farm.config["spareCrop"] = ""
+        self.api.reset_mock()
+        self.assertFalse(farm.reconcile(automatic=True))
+        self.api.request.assert_not_called()
+        farm.messages.append("订单和农场长回执" * 100 + "末尾")
+        farm.record_status()
+        self.assertTrue(farm.state["status"].endswith("末尾"))
+
     def test_resume_and_check_now(self):
         """恢复时重建任务并刷新旧巡查缓存，立即检查必须访问尚未到旧检查时刻的邻居。无输入，无返回值。"""
         farm = self.farm

@@ -80,7 +80,7 @@ class HolaApi:
         """提取界面提示。status 为 HTTP 状态码，data 为响应对象，返回标量提示字符串。"""
         detail = (data or {}).get("error") or (data or {}).get("detail") or (data or {}).get("message")
         if isinstance(detail, str):
-            return detail.replace(self.token, "[令牌]")[:220]
+            return detail.replace(self.token, "[令牌]")
         if status in (401, 403):
             return f"HTTP {status}。请核对令牌有效期和 {self.module} 权限。"
         return f"Hola 返回 HTTP {status}。"
@@ -100,6 +100,36 @@ class HolaApi:
         if data.get("balance") is None:
             raise CheckinError("服务端响应缺少果果余额。")
         return data
+
+    def wallet_profile(self):
+        """两个只读模块分别授权。仅保留展示所需字段，丢弃联系方式和商城库存。"""
+        def read(path):
+            try:
+                status, data = self.request("GET", path)
+            except CheckinError:
+                return {}
+            return data if status == 200 and isinstance(data, dict) else {}
+
+        def text(value):
+            return value.strip() if isinstance(value, str) else ""
+
+        profile = read("/api/profiles/me")
+        if profile.get("isSelf") is False:
+            profile = {}
+        shop = read("/api/messaging/skin-shop").get("personalization")
+        shop = shop if isinstance(shop, dict) else {}
+        result = {key: text(profile.get(key)) for key in ("displayName", "userName", "avatarKey")}
+        for category in ("avatar", "card"):
+            entry = shop.get(category)
+            entry = entry if isinstance(entry, dict) else {}
+            key = result.get(category + "Key") or text(entry.get("equipped"))
+            skins = entry.get("skins")
+            result[category + "Key"] = key
+            result[category + "Name"] = next(
+                (text(s.get("name")) for s in (skins if isinstance(skins, list) else [])
+                 if isinstance(s, dict) and s.get("key") == key), ""
+            )
+        return result
 
     def statement(self, start, end, direction="all", after=None):
         """查询一页账单。start、end 为北京时间日期，direction 为收支方向，after 为游标或 None。

@@ -105,6 +105,10 @@ def main(argv=None):
     # pythonw / windowed 环境没有标准错误流，第三方控件仍可能输出字体回退提示。
     if sys.stderr is None:
         sys.stderr = io.StringIO()
+    if not argv or argv == ["--self-test"]:
+        from ui.dpi import enable_dpi
+
+        enable_dpi()
     if not argv:
         from ui.desktop import launch_desktop
 

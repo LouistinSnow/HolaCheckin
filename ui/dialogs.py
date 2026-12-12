@@ -3,6 +3,10 @@
 from calendar import Calendar
 from datetime import date, time
 from functools import partial
+import tkinter as tk
+
+from ui.dpi import font, on_scale, px
+from ui.theme import GREEN, INK, LINE, MINT, PAPER, RED, SUB
 
 
 class CalendarDialog:
@@ -111,99 +115,117 @@ class CalendarDialog:
         self.window.destroy()
 
 
+class TimeWheel(tk.Canvas):
+    """五行循环选择一列。滚轮、方向键和点击均只改变当前列。"""
+
+    def __init__(self, parent, values, value, changed):
+        super().__init__(parent, bg=PAPER, highlightthickness=0, takefocus=True, cursor="hand2")
+        self.values, self.changed = values, changed
+        self.index = values.index(value)
+        self.bind("<Button-1>", self.click)
+        self.bind("<MouseWheel>", self.scroll)
+        self.bind("<Up>", lambda _: self.step(-1))
+        self.bind("<Down>", lambda _: self.step(1))
+        self.bind("<Button-4>", lambda _: self.step(-1))
+        self.bind("<Button-5>", lambda _: self.step(1))
+        self.bind("<FocusIn>", self.draw)
+        self.bind("<FocusOut>", self.draw)
+        on_scale(self, self.draw)
+
+    @property
+    def value(self):
+        return self.values[self.index]
+
+    def scroll(self, event):
+        if event.delta:
+            self.step((-1 if event.delta > 0 else 1) * max(1, abs(event.delta) // 120))
+        return "break"
+
+    def click(self, event):
+        self.focus_set()
+        return self.step(event.y // px(36) - 2)
+
+    def step(self, delta):
+        self.index = (self.index + delta) % len(self.values)
+        self.draw()
+        self.changed()
+        return "break"
+
+    def draw(self, event=None):
+        w, h = px(66), px(36)
+        self.configure(width=w, height=5 * h)
+        self.delete("all")
+        self.create_rectangle(0, h * 2, w, h * 3, fill=MINT, outline="")
+        if self.focus_get() is self:
+            self.create_line(px(9), 3*h, w-px(9), 3*h, width=px(2), fill=GREEN)
+        for offset in range(-2, 3):
+            color = (GREEN, SUB, "#96a9a3")[abs(offset)]
+            value = self.values[(self.index + offset) % len(self.values)]
+            self.create_text(w/2, h*(2.5 + offset), text=f"{value:02d}", fill=color,
+                             font=font(self, (21, 16, 14)[abs(offset)], offset == 0))
+
+
 class TimeWindowDialog:
-    """分别从数字表格选择开始、结束的时、分、秒。"""
+    """同时显示起止两组时分秒，确认前不修改主窗口或偏好。"""
 
     def __init__(self, root, tk, ttk, title, start, end, makeup):
-        """root、tk、ttk 为父窗与控件模块，title 为时段名。start、end 为标量北京时间。
-
-        makeup 为无量纲补签标志，无返回值。
-        """
-        self.ttk = ttk
         self.makeup = makeup
-        self.values = [[part.hour, part.minute, part.second] for part in (start, end)]
-        self.endpoint, self.part = 0, 0
         self.result = None
-        self.window = tk.Toplevel(root)
+        self.window = tk.Toplevel(root, bg=PAPER)
         self.window.title(f"选择{title}时间段")
         self.window.transient(root)
         self.window.resizable(False, False)
         self.window.bind("<Escape>", self.cancel)
-        content = ttk.Frame(self.window, padding=16)
+        self.window.bind("<Return>", self.accept)
+        content = ttk.Frame(self.window, padding=px(18))
         content.pack(fill="both", expand=True)
-        bounds = ttk.Frame(content)
-        bounds.pack(fill="x", pady=(0, 10))
-        self.ends = []
-        for index in range(2):
-            button = ttk.Button(bounds, width=19, command=partial(self.select, index, None))
-            button.pack(side="left", padx=(0, 6))
-            self.ends.append(button)
-        parts = ttk.Frame(content)
-        parts.pack(fill="x", pady=(0, 7))
-        self.parts = []
-        for index, text in enumerate(("小时", "分钟", "秒")):
-            button = ttk.Button(parts, text=text, width=8, command=partial(self.select, None, index))
-            button.pack(side="left", padx=(0, 6))
-            self.parts.append(button)
-        self.grid = ttk.Frame(content)
-        self.grid.pack(fill="x")
-        self.hint = ttk.Label(content, style="Quiet.TLabel")
-        self.hint.pack(fill="x", pady=(7, 0))
+        self.wheels, self.headings = [], []
+        for i, bound in enumerate((start, end)):
+            if i:
+                tk.Frame(content, width=1, bg=LINE).grid(row=0, column=1, sticky="ns", padx=px(18))
+            group = ttk.Frame(content)
+            group.grid(row=0, column=2*i)
+            title_label = tk.Label(group, bg=PAPER, fg=INK, font=font(root, 16, True))
+            title_label.grid(row=0, column=0, columnspan=3, pady=(0, px(10)))
+            self.headings.append(title_label)
+            # 手输的非法补签时刻不能出现在合法滚轮里，打开时定位到最近的有效边界。
+            if makeup:
+                bound = min(time(22, 59, 59), max(time(8), bound))
+            row = []
+            for col, value in enumerate((bound.hour, bound.minute, bound.second)):
+                ttk.Label(group, text="时分秒"[col], style="Quiet.TLabel").grid(row=1, column=col)
+                values = range(60) if col else range(8, 23) if makeup else range(24)
+                wheel = TimeWheel(group, values, value, self.render)
+                wheel.grid(row=2, column=col, pady=px(4))
+                row.append(wheel)
+            self.wheels.append(row)
+
+        self.hint = tk.Label(content, bg=PAPER, fg=SUB, font=font(root, 13))
+        self.hint.grid(row=1, column=0, columnspan=3, sticky="w", pady=px(6))
         controls = ttk.Frame(content)
-        controls.pack(fill="x", pady=(7, 0))
-        ttk.Button(controls, text="确定", style="Primary.TButton", command=self.accept).pack(side="right")
-        ttk.Button(controls, text="取消", command=self.cancel).pack(side="right", padx=6)
+        controls.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(px(6), 0))
+        self.confirm = ttk.Button(controls, text="确定", style="Primary.TButton", command=self.accept)
+        self.confirm.pack(side="right")
+        ttk.Button(controls, text="取消", command=self.cancel).pack(side="right", padx=px(8))
         self.render()
         self.window.wait_visibility()
         self.window.grab_set()
+        self.wheels[0][0].focus_set()
 
     def render(self):
-        """刷新端点、字段和数字表。无输入，无返回值。"""
-        for index, button in enumerate(self.ends):
-            value = ":".join(f"{n:02d}" for n in self.values[index])
-            label = "开始" if index == 0 else "结束"
-            button.configure(
-                text=f"{label} {value}", style="Picked.TButton" if index == self.endpoint else "TButton"
-            )
-        for index, button in enumerate(self.parts):
-            button.configure(style="Picked.TButton" if index == self.part else "TButton")
-        for widget in self.grid.winfo_children():
-            widget.destroy()
-        active = self.values[self.endpoint][self.part]
-        for number in range(24 if self.part == 0 else 60):
-            style = "Picked.TButton" if number == active else "Picker.TButton"
-            button = self.ttk.Button(
-                self.grid, text=f"{number:02d}", width=3, style=style, command=partial(self.choose, number)
-            )
-            if self.makeup and self.part == 0 and not 8 <= number <= 22:
-                button.state(["disabled"])
-            button.grid(row=number // 10, column=number % 10, padx=2, pady=2, sticky="nsew")
+        bounds = [time(*(wheel.value for wheel in row)) for row in self.wheels]
+        for label, caption, bound in zip(self.headings, ("开始", "结束"), bounds):
+            label.configure(text=f"{caption}   {bound.isoformat()}")
+        valid = bounds[0] <= bounds[1]
+        tip = "可选时段  08:00:00 – 22:59:59" if self.makeup else "滚轮、单击或 ↑ ↓ 调整时间"
+        self.hint.configure(text=tip if valid else "结束时间须等于或晚于开始时间。", fg=SUB if valid else RED)
+        self.confirm.state(["!disabled" if valid else "disabled"])
+        return tuple(t.isoformat() for t in bounds) if valid else None
 
-    def select(self, endpoint, part):
-        """切换所选端点 endpoint 或时分秒字段 part。二者为无量纲编号或 None。无返回值。"""
-        if endpoint is not None:
-            self.endpoint = endpoint
-        if part is not None:
-            self.part = part
-        self.render()
-
-    def choose(self, number):
-        """为所选字段写入标量 number，单位随字段为时、分或秒。无返回值。"""
-        self.values[self.endpoint][self.part] = number
-        self.hint.configure(text="")
-        self.render()
-
-    def accept(self):
-        """记录合法的时间段并关闭。无输入，无返回值。"""
-        start, end = (time(*parts) for parts in self.values)
-        if start > end:
-            self.hint.configure(text="结束时间须等于或晚于开始时间。")
-        elif self.makeup and not (time(8) <= start <= end <= time(22, 59, 59)):
-            self.hint.configure(text="补签时间范围是 08:00:00–22:59:59。")
-        else:
-            self.result = (start.isoformat(), end.isoformat())
+    def accept(self, event=None):
+        self.result = self.render()
+        if self.result is not None:
             self.window.destroy()
 
     def cancel(self, event=None):
-        """放弃此次时间选择。event 为单个 Tk 事件或 None，无返回值。"""
         self.window.destroy()

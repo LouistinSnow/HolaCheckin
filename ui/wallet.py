@@ -2,9 +2,24 @@
 
 from datetime import date, datetime
 from functools import partial
+from time import monotonic
 
-from core.settings import BEIJING, FRUIT_DIRECTIONS, beijing_now, statement_start_date
+import customtkinter as ctk
+
+from core.api import HolaApi, close_connection
+from core.settings import BEIJING, FRUIT_DIRECTIONS, CheckinError, beijing_now, statement_start_date
+from ui.account_card import AccountCard
 from ui.dialogs import CalendarDialog
+from ui.dpi import font, on_scale, px
+from ui.theme import GREEN, INK, SUB, PAPER, label, row_hover
+
+
+def read_profile(origin):
+    """独立请求装扮，不延迟余额查询。"""
+    try:
+        return HolaApi(origin, module="profile").wallet_profile()
+    finally:
+        close_connection()
 
 
 class WalletPage:
@@ -23,23 +38,32 @@ class WalletPage:
         self.ledger_cursors = [None]
         self.ledger_next = None
 
-        wallet = self.ttk.Frame(parent, padding=(0, 4, 0, 12))
+        self.profile_future = None
+        self.profile_at = 0
+        wallet = self.ttk.Frame(parent)
         wallet.pack(fill="x")
-        balance = self.ttk.Frame(wallet)
-        balance.pack(side="left")
-        self.ttk.Label(balance, text="果果余额", style="Quiet.TLabel").pack(anchor="w")
-        self.ttk.Label(balance, textvariable=self.balance_text, style="Balance.TLabel").pack(anchor="w")
-        self.button(balance, "刷新余额", self.refresh_wallet).pack(anchor="w", pady=(5, 0))
-        cultivation = self.ttk.Frame(wallet)
-        cultivation.pack(side="right", padx=(12, 0))
-        self.ttk.Label(cultivation, text="每日耕种", style="PickerTitle.TLabel").pack(anchor="w")
-        self.ttk.Label(cultivation, textvariable=self.cultivation_text, style="Quiet.TLabel").pack(
-            anchor="w", pady=(3, 5)
+        wallet.columnconfigure(0, weight=3, uniform="cards")
+        wallet.columnconfigure(1, weight=2, uniform="cards")
+        self.account_card = AccountCard(wallet, self.balance_text)
+        self.account_card.grid(row=0, column=0, sticky="nsew")
+        box = ctk.CTkFrame(wallet, corner_radius=15, fg_color="#edf8f1", bg_color=PAPER)
+        box.grid(row=0, column=1, sticky="nsew", padx=(12, 0))
+        cultivation = self.tk.Frame(box, bg="#edf8f1")
+        cultivation.pack(anchor="w", expand=True, padx=px(20))
+        label(cultivation, "每日耕种", 18, INK, True, bg="#edf8f1").pack(anchor="w")
+        label(cultivation, textvariable=self.cultivation_text, size=14, color=GREEN, bg="#edf8f1").pack(
+            anchor="w", pady=(px(6), px(13)))
+        actions = self.tk.Frame(cultivation, bg=cultivation.cget("bg"))
+        actions.pack(anchor="w")
+        self.cultivate_button = self.button(actions, "今日耕种", self.cultivate, primary=True)
+        self.cultivate_button.pack(side="left")
+        self.refresh_account_button = self.button(actions, "刷新账户", self.refresh_wallet)
+        self.refresh_account_button.configure(
+            border_width=0, fg_color="#d5ede0", text_color=GREEN, hover_color="#c2e5d2"
         )
-        self.cultivate_button = self.button(cultivation, "今日耕种", self.cultivate, primary=True)
-        self.cultivate_button.pack(anchor="w")
+        self.refresh_account_button.pack(side="left", padx=(10, 0))
 
-        self.ttk.Separator(parent).pack(fill="x", pady=(2, 10))
+        label(parent, "收支流水", 17, INK, True).pack(anchor="w", pady=(px(15), px(8)))
         filters = self.ttk.Frame(parent)
         filters.pack(fill="x", pady=(0, 8))
         for column, title, value in ((0, "起始日期", self.ledger_start), (1, "截止日期", self.ledger_end)):
@@ -54,6 +78,7 @@ class WalletPage:
             values=tuple(FRUIT_DIRECTIONS),
             state="readonly",
             width=8,
+            font=font(parent),
         )
         direction.grid(row=1, column=2, sticky="w", padx=(0, 10))
         direction.bind("<<ComboboxSelected>>", self.update_fruit_buttons)
@@ -65,11 +90,15 @@ class WalletPage:
         self.ledger_tree = self.ttk.Treeview(
             ledger, columns=columns, show="headings", selectmode="browse", height=5
         )
-        for key, title, width in zip(
-            columns, ("入账时间（北京）", "变动（果果）", "入账后余额", "来源", "说明"), (170, 100, 104, 150, 290)
-        ):
+        row_hover(self.ledger_tree)
+        for key, title in zip(columns, ("入账时间（北京）", "变动（果果）", "入账后余额", "来源", "说明")):
             self.ledger_tree.heading(key, text=title, anchor="w")
-            self.ledger_tree.column(key, width=width, minwidth=80, stretch=key == "description")
+
+        def size_columns():
+            for key, width in zip(columns, (170, 110, 116, 150, 290)):
+                self.ledger_tree.column(key, width=px(width), minwidth=px(80), stretch=key == "description")
+
+        on_scale(self.ledger_tree, size_columns)
         scroll = self.ttk.Scrollbar(ledger, orient="vertical", command=self.ledger_tree.yview)
         self.ledger_tree.configure(yscrollcommand=scroll.set)
         self.ledger_tree.pack(side="left", fill="both", expand=True)
@@ -78,17 +107,36 @@ class WalletPage:
         self.ledger_tree.tag_configure("expense", foreground="#8c3f35")
         footer = self.ttk.Frame(parent)
         footer.pack(side="bottom", fill="x", pady=(8, 0), before=ledger)
-        self.ttk.Label(footer, textvariable=self.ledger_summary, style="Quiet.TLabel", wraplength=635).pack(
-            side="left"
-        )
         self.ledger_next_button = self.button(footer, "下一页", partial(self.query_ledger, 1))
         self.ledger_next_button.pack(side="right")
         self.ledger_previous_button = self.button(footer, "上一页", partial(self.query_ledger, -1))
         self.ledger_previous_button.pack(side="right", padx=(0, 6))
+        summary = label(footer, textvariable=self.ledger_summary, color=SUB, size=13, justify="left")
+        summary.pack(side="left", fill="x", expand=True)
+        summary.bind("<Configure>", lambda e: summary.configure(wraplength=max(1, e.width-6)))
         self.update_fruit_buttons()
+
+    def load_profile(self, force=False):
+        if not self.origin or self.profile_future is not None:
+            return
+        if not force and self.profile_at and monotonic() - self.profile_at < 300:
+            return
+        self.profile_future = self.read_async(read_profile, self.finish_profile, origin=self.origin)
+
+    def finish_profile(self, future):
+        if future is not self.profile_future:
+            return
+        self.profile_future = None
+        try:
+            self.account_card.profile = future.result()
+            self.profile_at = monotonic()
+        except (CheckinError, OSError, ValueError, TypeError):
+            self.account_card.profile = {}
+        self.account_card.render()
 
     def refresh_wallet(self):
         """向站点刷新果果余额和耕种状态。无输入，无返回值。"""
+        self.load_profile(force=True)
         self.invoke("wallet", origin=self.origin)
 
     def cultivate(self):
@@ -147,7 +195,7 @@ class WalletPage:
         if self.wallet_day is not None and self.wallet_day != beijing_now().date():
             self.wallet_day = None
             self.cultivated_today = False
-            self.cultivation_text.set("刷新余额可查看今日耕种状态。")
+            self.cultivation_text.set("刷新账户可查看今日耕种状态。")
         self.cultivate_button.state(["disabled"] if self.cultivated_today else ["!disabled"])
 
     def show_cultivation(self, data, done):
@@ -215,8 +263,13 @@ class WalletPage:
     def clear_fruit_view(self):
         """令牌更换时重置账户数据显示。无输入，无返回值。"""
         self.discard_startup_wallet()
+        if self.profile_future:
+            self.profile_future.cancel()
+        self.profile_future = None
+        self.profile_at = 0
+        self.account_card.profile = {}
         self.balance_text.set("余额待查询")
-        self.cultivation_text.set("刷新余额可查看今日耕种状态。")
+        self.cultivation_text.set("刷新账户可查看今日耕种状态。")
         self.wallet_day = None
         self.cultivated_today = False
         self.ledger_query, self.ledger_next = None, None

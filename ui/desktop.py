@@ -12,6 +12,7 @@ import webbrowser
 
 import tkinter as tk
 from tkinter import ttk, messagebox
+import customtkinter as ctk
 
 from core.settings import (
     APP_NAME,
@@ -41,6 +42,8 @@ from core.operations import operate
 from core.timing import job_time, can_cancel_plan, can_retry_makeup, can_redraw, result_text
 from core.releases import acknowledge_install
 from ui.dialogs import CalendarDialog, TimeWindowDialog
+from ui.dpi import font, on_scale, px, resize_window
+from ui.notices import NoticeBar, show_details
 from ui.farm import FarmPanel
 from ui.wallet import WalletPage
 from ui.theme import (
@@ -51,6 +54,8 @@ from ui.theme import (
     panel,
     label,
     table,
+    symbol,
+    toggle_switch,
     FONT,
     BG,
     PAPER,
@@ -123,47 +128,51 @@ class Desktop(WalletPage):
         self.paint_jobs = {}
         self.balance_text = tk.StringVar(root, "余额待查询")
         self.credential_status = tk.StringVar(root)
-        self.cultivation_text = tk.StringVar(root, "刷新余额可查看今日耕种状态。")
+        self.cultivation_text = tk.StringVar(root, "刷新账户可查看今日耕种状态。")
         self.notice = tk.StringVar(root, "选择日期，保存草稿，再勾选并启用。")
         self.next_text = tk.StringVar(root, "暂无已启用计划")
         self.mark_text = {k: tk.StringVar(root) for k in self.checked}
         self.wallet_day, self.cultivated_today = None, False
         root.title("Hola")
-        root.geometry("1100x752")
-        root.minsize(940, 640)
         root.protocol("WM_DELETE_WINDOW", self.close)
         setup(root)
+        resize_window(root)
 
-        header = tk.Frame(root, bg=PAPER, height=62, padx=19)
+        header = tk.Frame(root, bg=PAPER)
+        on_scale(header, lambda: header.configure(height=px(64), padx=px(18)))
         header.pack(fill="x")
         header.pack_propagate(False)
         logo(header).pack(side="left")
         label(header, "Hola", 24, GREEN, True).pack(side="left", padx=(6, 24))
         self.button(header, "帮助", self.open_help).pack(side="right")
         self.button(header, "设置", self.settings_menu).pack(side="right", padx=8)
-        label(header, textvariable=self.balance_text, color=GREEN, size=16, bold=True).pack(
-            side="right", padx=(5, 10)
-        )
+        balance = ctk.CTkLabel(header, textvariable=self.balance_text, text="", height=32,
+                               fg_color=MINT, bg_color=PAPER, corner_radius=16, padx=12,
+                               font=(FONT, 15, "bold"), text_color=GREEN)
+        balance.pack(side="right", padx=(5, 10))
         tk.Frame(root, bg=LINE, height=1).pack(fill="x")
         banner = tk.Frame(root, bg=BG)
         banner.pack(fill="x")
-        footer = tk.Frame(root, bg=BG, padx=18, pady=8)
+        footer = tk.Frame(root, bg=BG)
+        on_scale(footer, lambda: footer.configure(padx=px(18), pady=px(6)))
         footer.pack(side="bottom", fill="x")
-        label(footer, textvariable=self.credential_status, color=GREEN, size=12, bg=BG).pack(side="left")
-        label(footer, "北京时间 UTC+8", 12, SUB, bg=BG).pack(side="left", padx=12)
+        self.credential_label = label(footer, textvariable=self.credential_status, color=GREEN, size=12, bg=BG)
+        self.credential_label.pack(side="left")
+        tk.Frame(footer, bg="#ccdcd5", width=1, height=px(15)).pack(side="left", padx=px(12))
         self.version_btn = tk.Button(
-            footer, bg=BG, fg=GREEN, relief="flat", bd=0, cursor="hand2", font=(FONT, -12)
+            footer, bg=BG, fg=GREEN, relief="flat", bd=0, cursor="hand2", font=font(root, 12)
         )
         self.version_btn.pack(side="right")
-        label(footer, textvariable=self.notice, size=12, color=SUB, bg=BG, wraplength=580).pack(
-            side="left", padx=4
-        )
-        body = tk.Frame(root, bg=BG, padx=18, pady=0)
+        self.notice_bar = NoticeBar(footer, self.notice)
+        self.notice_bar.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        body = tk.Frame(root, bg=BG)
+        on_scale(body, lambda: body.configure(padx=px(18)))
         body.pack(fill="both", expand=True, pady=(12, 0))
         self.tabs = Navigation(header, body, ["定时签到", "历史补签", "果果农场", "果果账户"], self.on_tab)
         normal, makeup, farm, fruit = self.tabs.pages
         self.tab_kinds = dict(zip(map(str, self.tabs.pages), ("normal", "makeup", "farm", "fruit")))
         self.makeup_slots = {slot: tk.BooleanVar(root, True) for slot in SLOT_NAME}
+        self.makeup_switches = {}
         self.trees, self.view_buttons, self.enable_btn = {}, {}, None
         self.build_plan(normal, "normal")
         self.build_plan(makeup, "makeup")
@@ -185,7 +194,7 @@ class Desktop(WalletPage):
             self.root,
             tearoff=False,
             bg=PAPER,
-            font=(FONT, -14),
+            font=font(self.root),
             activebackground=MINT,
             activeforeground=GREEN,
         )
@@ -202,6 +211,8 @@ class Desktop(WalletPage):
         self.notice.set("")
         if self.active_kind() == "farm" and not self.farm.data and self.origin and token_for(self.origin):
             self.farm.refresh()
+        elif self.active_kind() == "fruit":
+            self.load_profile()
         elif self.active_kind() in self.trees:
             self.show_detail()
 
@@ -224,17 +235,19 @@ class Desktop(WalletPage):
         )
         datebtn = ttk.Button(form, textvariable=fields["date_text"], command=partial(self.pick_dates, kind))
         datebtn.grid(row=1, column=0, sticky="ew", padx=(0, 12))
-        form.grid_columnconfigure(0, weight=1, minsize=135)
+        on_scale(form, lambda: form.grid_columnconfigure(0, weight=1, minsize=px(128)))
         entries = {}
         for col, (slot, title) in enumerate(SLOT_NAME.items(), 1):
-            if normal:
-                label(
-                    form, "☀  早签时段" if col == 1 else "☾  晚签时段", 13, GOLD if col == 1 else "#534990", True
-                ).grid(row=0, column=col, sticky="w", pady=(0, 5))
-            else:
-                ttk.Checkbutton(form, text=title, variable=self.makeup_slots[slot]).grid(
-                    row=0, column=col, sticky="w"
-                )
+            heading = tk.Frame(form, bg=PAPER)
+            heading.grid(row=0, column=col, sticky="w", pady=(0, 5))
+            slot_label = label(heading, f"  {title}时段", 13, GOLD if col == 1 else "#534990", True)
+            symbol(slot_label, slot)
+            slot_label.pack(side="left")
+            if not normal:
+                toggle = toggle_switch(heading, self.makeup_slots[slot])
+                toggle.pack(side="left", padx=8)
+                self.makeup_switches[slot] = toggle
+                self.makeup_slots[slot].trace_add("write", self.update_makeup_slots)
             frame = tk.Frame(form, bg=PAPER)
             frame.grid(row=1, column=col, sticky="ew", padx=(0, 12))
             bounds = self.remembered_windows.get((kind, slot), DEFAULT_WINDOWS[slot])
@@ -247,7 +260,8 @@ class Desktop(WalletPage):
                 entry = ttk.Entry(frame, textvariable=variable, width=8, justify="center")
                 entry.pack(side="left", fill="x", expand=True)
                 controls.append(entry)
-            btn = ttk.Button(frame, text="◷", width=2, command=partial(self.pick_window, kind, slot))
+            btn = ttk.Button(frame, style="Clock.TButton", width=0, command=partial(self.pick_window, kind, slot))
+            symbol(btn, "clock")
             btn.pack(side="left", padx=(3, 0))
             entries[slot] = controls + [btn]
             form.grid_columnconfigure(col, weight=2)
@@ -264,7 +278,8 @@ class Desktop(WalletPage):
             self.button(form, "重置", self.new_plan).grid(row=1, column=5, padx=(6, 0))
         else:
             self.makeup_fields, self.makeup_time_entries = fields, entries
-            self.button(form, "预览补签和报价", self.preview, True).grid(row=1, column=3)
+            self.preview_button = self.button(form, "预览补签和报价", self.preview, True)
+            self.preview_button.grid(row=1, column=3)
         card = panel(parent, 12)
         card.shell.pack(fill="both", expand=True)
         controls = tk.Frame(card, bg=PAPER)
@@ -301,8 +316,8 @@ class Desktop(WalletPage):
         label(tree.empty, "还没有签到计划" if normal else "还没有补签预览", 17, INK, True).pack(pady=(0, 7))
         label(tree.empty, "选择日期，保存早晚草稿，再勾选启用。" if normal else "选择过往日期和时段，点击「预览补签和报价」。", 14, SUB).pack()
         tree.tag_configure("checked", background="#effaf4")
-        tree.column("check", width=44, minwidth=44, stretch=False, anchor="center")
-        tree.column("menu", width=44, minwidth=44, stretch=False, anchor="center")
+        tree.column("check", stretch=False, anchor="center")
+        tree.column("menu", stretch=False, anchor="center")
         self.trees[kind] = tree
         tree.bind("<<TreeviewSelect>>", self.show_detail)
         tree.bind("<Button-1>", partial(self.click_check, kind))
@@ -312,6 +327,15 @@ class Desktop(WalletPage):
             tree.bind(event, partial(self.defer_badges, kind), add="+")
         scroll = tree.master.winfo_children()[1]
         tree.configure(yscrollcommand=partial(self.scrolled, kind, scroll))
+
+    def update_makeup_slots(self, *_):
+        """关闭某一时段时保留原值，预览仅提交开启的时段。"""
+        enabled = False
+        for slot, var in self.makeup_slots.items():
+            enabled |= var.get()
+            for entry in self.makeup_time_entries[slot]:
+                entry.state(["!disabled" if var.get() else "disabled"])
+        self.preview_button.state(["!disabled" if enabled and not self.busy else "disabled"])
 
     def scrolled(self, kind, scroll, first, last):
         """输入 kind 为页名，scroll 为滚动条，first、last 为可见区间比例。同步状态标签，无返回值。"""
@@ -333,12 +357,12 @@ class Desktop(WalletPage):
         slots = tree.get_children()
         index = int(tree.yview()[0] * len(slots) + 0.5)
         used = 0
-        for rid in slots[index : index + tree.winfo_height() // 43 + 2]:
+        for rid in slots[index : index + tree.winfo_height() // px(43) + 2]:
             bbox = tree.bbox(rid, "state")
             if not bbox or rid not in self.jobs:
                 continue
             x, y, w, h = bbox
-            if x + w > tree.winfo_width() + 2 or w < 73 or y + h > tree.winfo_height():
+            if x + w > tree.winfo_width() + 2 or w < px(73) or y + h > tree.winfo_height():
                 continue
             if used == len(badges):
                 badge = label(tree, size=13)
@@ -359,7 +383,8 @@ class Desktop(WalletPage):
             badge.rid = rid
             badge.configure(text=tree.set(rid, "state"), bg=bg, fg=fg, anchor="center")
             badge.place(
-                x=x, y=y + (h - 25) // 2, width=min(w - 2, max(73, badge.winfo_reqwidth() + 12)), height=25
+                x=x, y=y + (h - px(25)) // 2,
+                width=min(w - 2, max(px(73), badge.winfo_reqwidth() + px(12))), height=px(25)
             )
         for badge in badges[used:]:
             badge.place_forget()
@@ -374,7 +399,7 @@ class Desktop(WalletPage):
         """输入 kind 为当前签到类型。弹出批量和选中项操作菜单，无返回值。"""
         if self.busy:
             return
-        menu = tk.Menu(self.root, tearoff=False, bg=PAPER, font=(FONT, -14))
+        menu = tk.Menu(self.root, tearoff=False, bg=PAPER, font=font(self.root))
         if kind == "normal":
             menu.add_command(label="编辑时段", command=self.edit)
             menu.add_command(label="归档已完成", command=self.archive_finished)
@@ -527,7 +552,7 @@ class Desktop(WalletPage):
         fields["date_text"].set(shown + "  ▾")
 
     def pick_window(self, kind, slot):
-        """为签到类型 kind 的早晚标记 slot 打开时间表格。无返回值。"""
+        """为签到类型 kind 的早晚标记 slot 打开滚动时间选择器。"""
         fields = self.normal_fields if kind == "normal" else self.makeup_fields
         try:
             start, end = (time.fromisoformat(value.get().strip()) for value in fields[slot])
@@ -678,7 +703,7 @@ class Desktop(WalletPage):
         self.local_stamp = 0
         for button in self.action_buttons:
             button.state(["disabled"])
-        if command != "list":
+        if command not in ("list", "farm-view"):
             self.notice.set("处理中…")
         future = self.executor.submit(self.execute_and_list, command, inputs)
         self.root.after(75, self.finish, future, command)
@@ -714,11 +739,11 @@ class Desktop(WalletPage):
         for button in self.action_buttons:
             button.state(["!disabled"])
         self.update_fruit_buttons()
+        self.update_makeup_slots()
         self.farm.update_buttons()
         try:
             result, rows = future.result()
             if command in FARM_COMMANDS:
-                self.notice.set("")
                 self.farm.render(command, result)
                 return
             if command in FRUIT_COMMANDS:
@@ -726,7 +751,10 @@ class Desktop(WalletPage):
                 return
         except (CheckinError, ValueError, OSError, sqlite3.Error, KeyError, TypeError) as exc:
             self.notice.set(str(exc))
-            self.dialog.showerror(APP_NAME, str(exc), parent=self.root)
+            if len(str(exc)) > 220:
+                show_details(self.root, f"{APP_NAME} · 操作失败", str(exc))
+            else:
+                self.dialog.showerror(APP_NAME, str(exc), parent=self.root)
             return
         if getattr(self, "closing", False) and command in {"immediate-quote", "makeup-quote"}:
             return
@@ -1002,7 +1030,8 @@ class Desktop(WalletPage):
     def update_credential_badge(self):
         """显示令牌是否已配置。无输入，无返回值。"""
         configured = bool(token_for(self.origin))
-        self.credential_status.set("令牌已设置" if configured else "令牌待设置")
+        self.credential_status.set("●  令牌已设置" if configured else "●  令牌待设置")
+        self.credential_label.configure(fg=GREEN if configured else GOLD)
 
     def open_help(self):
         """在应用内打开随附的 UTF-8 使用说明。无输入，无返回值。"""
@@ -1016,7 +1045,7 @@ class Desktop(WalletPage):
         window = self.tk.Toplevel(self.root)
         window.title(f"{APP_NAME} · 使用说明")
         window.transient(self.root)
-        window.geometry("720x610")
+        window.geometry(f"{px(720)}x{px(610)}")
         text = ScrolledText(
             window,
             wrap="word",
@@ -1089,6 +1118,8 @@ class Desktop(WalletPage):
         self.draw_rows([], None)
         self.refresh()
         self.load_startup_wallet()
+        if self.active_kind() == "fruit":
+            self.load_profile()
 
     def remember_cost(self, *_trace):
         """把用户最近输入的整数果果上限保存到本机。trace 为 Tk 变量事件。无返回值。"""

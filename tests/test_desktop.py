@@ -138,8 +138,10 @@ class DesktopTests(TestCase):
             def choose_seconds():
                 """在隐藏的真实选择器上完成一次秒值修改。无输入，无返回值。"""
                 try:
-                    picker.parts[2].invoke()
-                    picker.grid.grid_slaves(row=1, column=7)[0].invoke()
+                    self.assertEqual([len(row) for row in picker.wheels], [3, 3])
+                    picker.wheels[0][2].step(17)
+                    picker.wheels[1][1].step(1)
+                    picker.wheels[1][2].step(-1)
                     picker.accept()
                 finally:
                     if picker.window.winfo_exists():
@@ -161,9 +163,143 @@ class DesktopTests(TestCase):
                     entries[slot][-1].invoke()
                     self.assertFalse(self.errors)
                     self.assertTrue(fields[slot][0].get().endswith(":17"))
+                    self.assertTrue(fields[slot][1].get().endswith(":01:59"))
                     self.assertEqual(opened[-1], ("选择" + d.SLOT_NAME[slot] + "时间段", kind == "makeup"))
                     self.assertIn((kind, slot), app.remembered_windows)
         self.assertEqual(len(opened), 4)
+
+    def test_makeup_switches_and_preview(self):
+        app = self.app
+        app.tabs.select(1)
+        app.makeup_fields["dates"] = [datetime(2026, 12, 5).date()]
+        app.makeup_switches["morning"].toggle()
+        for item in app.makeup_time_entries["morning"]:
+            self.assertTrue(item.instate(["disabled"]))
+        app.preview()
+        self.assertEqual(app.invoke.call_args.kwargs["slot"], "evening")
+        app.makeup_switches["evening"].toggle()
+        self.assertEqual(app.preview_button.cget("state"), "disabled")
+        app.makeup_switches["morning"].toggle()
+        self.assertEqual(app.makeup_fields["morning"][0].get(), "08:30")
+        self.assertEqual(app.preview_button.cget("state"), "normal")
+        self.assertFalse(self.errors)
+
+    def test_time_wheel_limits_and_cancel(self):
+        from datetime import time
+        with patch.object(tk.Toplevel, "wait_visibility"), patch.object(tk.Toplevel, "grab_set"):
+            picker = d.TimeWindowDialog(self.root, tk, d.ttk, "早签", time(8), time(9), True)
+        picker.wheels[0][0].step(-1)
+        self.assertEqual(picker.wheels[0][0].value, 22)
+        self.assertTrue(picker.confirm.instate(["disabled"]))
+        picker.accept()
+        self.assertIsNone(picker.result)
+        picker.wheels[0][0].step(2)
+        self.assertFalse(picker.confirm.instate(["disabled"]))
+        picker.cancel()
+        self.assertIsNone(picker.result)
+
+    def test_notice_keeps_full_text(self):
+        app = self.app
+        message = "订单完成\n" + "长通知与英文 mixed " * 70 + "最后一条"
+        app.notice.set(message)
+        self.root.update_idletasks()
+        bar = app.notice_bar
+        self.assertEqual(bar.more.winfo_manager(), "place")
+        self.assertLessEqual(len(bar.summary.cget("text").splitlines()), 2)
+        with patch("ui.notices.show_details") as details:
+            bar.more.invoke()
+            self.assertEqual(details.call_args.args[-1], message)
+        app.tabs.select(2)
+        app.notice.set(message)
+        data = example()
+        data["status"] = "后台自动刷新"
+        app.farm.target = ("plots", 1, None)
+        app.farm.render("farm-view", data)
+        self.assertEqual(app.notice.get(), message)
+        self.assertFalse(self.errors)
+
+    def test_refresh_account_beside_cultivation(self):
+        app = self.app
+        refresh = app.refresh_account_button
+        self.assertIs(refresh.master, app.cultivate_button.master)
+        self.assertEqual(refresh.cget("border_width"), 0)
+        self.assertFalse(app.account_card.winfo_children())
+        with patch.object(app, "load_profile") as load:
+            refresh.invoke()
+            load.assert_called_once_with(force=True)
+            app.invoke.assert_called_once_with("wallet", origin=app.origin)
+        self.assertFalse(self.errors)
+
+    def test_profile_load_race_and_card_redraw(self):
+        app = self.app
+        app.origin = "https://example.invalid"
+        with patch.object(app, "read_async") as read:
+            app.tabs.select(3)
+            future = read.return_value
+            future.result.return_value = dict(displayName="小林", userName="lin", avatarKey="owl",
+                                              cardKey="night", cardName="夜色", avatarName="猫头鹰")
+            app.finish_profile(future)
+            card = app.account_card
+            with patch.object(card, "winfo_width", return_value=680):
+                card.render()
+                self.assertEqual(card.art_key[-2:], ("night", "owl"))
+                self.assertIn("@lin", [card.itemcget(i, "text") for i in card.find_all() if card.type(i) == "text"])
+                app.load_profile(force=True)
+                app.clear_fruit_view()
+                app.finish_profile(future)
+                self.assertFalse(card.profile)
+                self.assertEqual(card.art_key[-2:], ("", ""))
+        self.assertFalse(self.errors)
+
+    def test_farm_settings_fill_requires_crop(self):
+        farm = self.app.farm
+        farm.target = ("plots", 1, None)
+        farm.render("farm-view", example())
+        with patch.object(tk.Toplevel, "grab_set"):
+            win = farm.settings()
+        try:
+            body = win.winfo_children()[0]
+            mode, crop = [w for w in body.winfo_children() if isinstance(w, d.ttk.Combobox)]
+            fill = next(w for w in body.winfo_children() if isinstance(w, tk.Checkbutton))
+            mode.set("订单交付")
+            self.assertFalse(crop.winfo_manager())
+            fill.invoke()
+            self.assertEqual(crop.winfo_manager(), "grid")
+            save = body.grid_slaves(row=9)[0].winfo_children()[0]
+            save.invoke()
+            self.app.dialog.showinfo.assert_called_once()
+            crop.current(1)
+            save.invoke()
+            settings = self.app.invoke.call_args.kwargs["config"]
+            self.assertEqual((settings["mode"], settings["crop"], settings["spareCrop"]), ("orders", "", "tomato"))
+            self.assertFalse(self.errors)
+        finally:
+            if win.winfo_exists():
+                win.destroy()
+
+    def test_dpi_keeps_tiles_and_clicks_aligned(self):
+        from ui import dpi
+        from ui.plots import PlotGrid
+
+        selected = set()
+        grid = PlotGrid(self.root, example()["snapshot"], selected, Mock())
+        for ratio in (1, 1.25, 1.5, 1.75, 2, 1):
+            dpi.set_scale(self.root, ratio)
+            self.root.update_idletasks()
+            with patch.object(grid, "winfo_width", return_value=dpi.px(930)):
+                grid.draw()
+                self.assertEqual(grid.cols, 3)
+                icons = grid.icons.copy()
+                self.assertEqual(len(icons), 6)
+                for photo in icons.values():
+                    self.assertEqual((photo.width(), photo.height()), (dpi.px(96), dpi.px(90)))
+                selected.clear()
+                grid.click(Mock(x=dpi.px(400), y=dpi.px(184)))
+                self.assertEqual(selected, {5})
+                self.assertEqual(grid.icons, icons)
+                self.assertEqual(int(d.ttk.Style(self.root).lookup("Treeview", "rowheight")), dpi.px(43))
+                self.assertEqual(self.app.normal_time_entries["morning"][-1].image.width(), dpi.px(18))
+        self.assertFalse(self.errors)
 
     def test_neighbor_after_filter(self):
         """过滤列表后以原始地块和种植季提交确认，不能按可见行号定位。无输入，无返回值。"""

@@ -9,10 +9,42 @@ import unittest
 from unittest.mock import Mock, patch
 
 from core.checkin import Checkin
+from core.api import HolaApi
 from core.settings import BEIJING, CheckinError
 from core import settings
 from core.scheduler import WindowsScheduler
 from core.storage import SCHEMA, open_db
+
+
+class WalletProfileTests(unittest.TestCase):
+    def test_public_fields_and_equipped_style(self):
+        api = Mock()
+        api.request.side_effect = [
+            (200, {"displayName": "果农", "userName": "user", "avatarKey": "owl",
+                   "phoneNumber": "private", "email": "private", "isSelf": True}),
+            (200, {"balance": 9999, "personalization": {
+                "avatar": {"equipped": "owl", "skins": [{"key": "owl", "name": "猫头鹰"}]},
+                "card": {"equipped": "sun", "skins": [
+                    {"key": "default", "name": "原色"}, {"key": "sun", "name": "霞光"}
+                ]}
+            }}),
+        ]
+        self.assertEqual(HolaApi.wallet_profile(api), {
+            "displayName": "果农", "userName": "user", "avatarKey": "owl", "avatarName": "猫头鹰",
+            "cardKey": "sun", "cardName": "霞光"
+        })
+        self.assertEqual([c.args for c in api.request.call_args_list], [
+            ("GET", "/api/profiles/me"), ("GET", "/api/messaging/skin-shop")
+        ])
+
+    def test_independent_permissions_and_unavailable_shop(self):
+        api = Mock()
+        api.request.side_effect = [(403, {}), (200, {"personalization": {"avatar": {"equipped": "cat"}}}),
+                                   (200, {"userName": "first"}), CheckinError("超时"),
+                                   (200, {"isSelf": False, "userName": "other"}), (403, None)]
+        self.assertEqual(HolaApi.wallet_profile(api)["avatarKey"], "cat")
+        self.assertEqual(HolaApi.wallet_profile(api)["userName"], "first")
+        self.assertFalse(any(HolaApi.wallet_profile(api).values()))
 
 
 class CheckinTests(unittest.TestCase):
