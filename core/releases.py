@@ -19,6 +19,8 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 import zipfile
 
+import certifi
+
 from core.settings import (
     APP_NAME,
     APP_VERSION,
@@ -33,6 +35,19 @@ from core.scheduler import ps_literal
 
 ZIP_NAME = "HolaCheckin-Windows.zip"
 EXE_NAME = "HolaCheckin.exe"
+
+
+def github_tls_context():
+    """保留系统信任的证书，并为更新请求补齐部分 Windows 环境缺少的公共根证书。"""
+    context = ssl.create_default_context()
+    context.load_verify_locations(cafile=certifi.where())
+    context.set_alpn_protocols(["http/1.1"])
+    return context
+
+
+def _open_github(request, timeout):
+    """只为 GitHub 更新连接设置验证上下文，不改变签到和农场的网络设置。"""
+    return urlopen(request, timeout=timeout, context=github_tls_context())
 
 
 def release_version(tag):
@@ -51,7 +66,14 @@ def network_reason(error):
         return f"HTTP {error.code}"
     cause = error.reason if isinstance(error, URLError) else error
     if isinstance(cause, ssl.SSLCertVerificationError):
-        return "HTTPS 证书验证失败，请检查系统时间和网络代理"
+        code = getattr(cause, "verify_code", None)
+        if code in (2, 20, 21):
+            return f"HTTPS 证书链不完整（错误 {code}），请检查系统根证书和网络代理"
+        if code in (9, 10):
+            return "HTTPS 证书不在有效期内，请检查系统日期和时间"
+        if code == 62:
+            return "HTTPS 证书与域名不匹配，请检查网络代理和 DNS 设置"
+        return "HTTPS 证书验证失败，请检查系统证书和网络代理"
     if isinstance(cause, socket.gaierror):
         return "域名解析失败"
     if isinstance(cause, TimeoutError):
@@ -75,10 +97,10 @@ def latest_github_release():
     )
     try:
         # 只读取 GET 的最终跳转地址，兼容拒绝 HEAD 的网关，不下载网页正文。
-        with urlopen(request, timeout=12) as response:
+        with _open_github(request, timeout=12) as response:
             location = urlsplit(response.geturl())
     except (OSError, ValueError, http.client.HTTPException) as exc:
-        raise CheckinError("GitHub 发布页" + network_reason(exc)) from None
+        raise CheckinError(network_reason(exc)) from None
     release_path = f"/{GITHUB_REPO}/releases"
     if location.scheme != "https" or location.hostname != "github.com":
         raise CheckinError("无法识别 GitHub 发布地址。")
@@ -113,20 +135,22 @@ def release_info():
         headers={"Accept": "application/vnd.github+json", "User-Agent": f"HolaCheckin/{APP_VERSION}"},
     )
     try:
-        with urlopen(req, timeout=10) as response:
+        with _open_github(req, timeout=10) as response:
             data = json.loads(response.read(1_000_000))
         if not isinstance(data, dict) or not data.get("tag_name"):
             raise ValueError("缺少正式发布标签")
     except (OSError, ValueError, http.client.HTTPException) as exc:
         # 接口限流时改用公开发布页。只有取到官方摘要后才能安装。
-        api_error = "GitHub API" + network_reason(exc)
+        api_error = network_reason(exc)
         try:
             result = latest_github_release()
         except CheckinError as page_error:
-            raise CheckinError(f"{api_error}。{page_error}。") from None
+            if api_error == str(page_error):
+                raise CheckinError(f"GitHub API 和发布页均无法访问。\n{api_error}。") from None
+            raise CheckinError(f"GitHub API 请求失败，{api_error}。发布页请求失败，{page_error}。") from None
         if not result:
             return None
-        notes = f"已通过 GitHub 发布页确认版本 {result[0]}。{api_error}。"
+        notes = f"已通过 GitHub 发布页确认版本 {result[0]}。GitHub API 请求失败，{api_error}。"
         if result[1] > 0:
             notes += "请稍后重新检查，取得官方 SHA-256 摘要后即可在应用内更新。"
         return {"tag": result[0], "order": result[1], "notes": notes, "asset": None}
@@ -167,7 +191,7 @@ def stage_update(info, notify, target):
         digest = sha256()
         url = f"{GITHUB_URL}/releases/download/{quote(info['tag'],safe='')}/{ZIP_NAME}"
         req = Request(url, headers={"User-Agent": f"HolaCheckin/{APP_VERSION}"})
-        with urlopen(req, timeout=25) as response, archive.open("xb") as output:
+        with _open_github(req, timeout=25) as response, archive.open("xb") as output:
             final = urlsplit(response.geturl())
             if final.scheme != "https" or not (
                 final.hostname == "github.com" or final.hostname.endswith(".githubusercontent.com")
@@ -191,6 +215,9 @@ def stage_update(info, notify, target):
         archive.unlink()
         with (path / EXE_NAME).open("rb") as source:
             return folder, file_digest(source, "sha256").hexdigest()
+    except (URLError, ssl.SSLCertVerificationError) as exc:
+        folder.cleanup()
+        raise CheckinError(f"更新包下载失败，{network_reason(exc)}。") from None
     except Exception:
         folder.cleanup()
         raise

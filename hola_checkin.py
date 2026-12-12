@@ -1,4 +1,4 @@
-"""Hola v1.2 桌面、命令行和旧版 Windows 计划任务共用入口。"""
+"""Hola 桌面、命令行和旧版 Windows 计划任务共用入口。"""
 
 import argparse
 import io
@@ -105,6 +105,15 @@ def main(argv=None):
     # pythonw / windowed 环境没有标准错误流，第三方控件仍可能输出字体回退提示。
     if sys.stderr is None:
         sys.stderr = io.StringIO()
+    if argv == ["--self-test", "--check-updates"]:
+        # 仅显式启用时从成品 EXE 验证公开发布信息，不启动桌面、安装更新或访问账户。
+        from core.releases import release_info
+
+        try:
+            info = release_info()
+        except (CheckinError, OSError, ValueError, KeyError, TypeError):
+            return 1
+        return 0 if info and info["asset"] else 2
     if not argv or argv == ["--self-test"]:
         from ui.dpi import enable_dpi
 
@@ -119,8 +128,10 @@ def main(argv=None):
         import tkinter as tk
         from contextlib import closing
         from ui.theme import setup, logo, Action
+        from core.releases import github_tls_context
         from core.settings import GUIDE_PATH, ICON_PATH
 
+        github_tls_context()  # 在打包时就发现证书资源遗漏或损坏。
         with closing(open_db(":memory:")) as db:
             db.execute("SELECT id FROM plans").fetchall()
         root = tk.Tk()

@@ -322,6 +322,9 @@ class DesktopTests(TestCase):
         """手动检查失败时将网络原因显示在更新窗口。无输入，无返回值。"""
         panel = self.app.updater
         panel.details()
+        previous = Mock()
+        previous.result.return_value = dict(tag="v2.0.0", order=1, notes="测试新版", asset=None)
+        panel.finish(previous)
         panel.checking_manual = True
         future = Mock()
         future.result.side_effect = d.CheckinError("连接超时")
@@ -329,3 +332,7 @@ class DesktopTests(TestCase):
         self.assertEqual(panel.check_error.get(), "连接超时")
         self.assertEqual(self.app.notice.get(), "连接超时")
         self.assertIsNone(panel.check)
+        self.assertIsNone(panel.info)
+        self.assertFalse(panel.bar.winfo_manager())
+        frame = panel.detail_win.winfo_children()[0]
+        self.assertTrue(any(isinstance(w, tk.Label) and w.cget("text") == "连接超时" for w in frame.winfo_children()))

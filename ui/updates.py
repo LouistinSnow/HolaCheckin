@@ -12,6 +12,7 @@ import zipfile
 
 from core.settings import APP_VERSION, CheckinError, FROZEN, GITHUB_URL
 from core import releases
+from ui.dpi import font, px
 from ui.theme import Action, label, GOLD, PAPER, SUB
 
 
@@ -61,8 +62,12 @@ class UpdatePanel:
         try:
             self.info = future.result()
         except (OSError, ValueError, KeyError, TypeError, CheckinError) as exc:
+            self.info = None
+            self.bar.pack_forget()
             self.check_error.set(str(exc))
             self.status.set(f"Hola v{APP_VERSION}  ·  检查失败")
+            if self.detail_win and self.detail_win.winfo_exists():
+                self.details()
             if self.checking_manual:
                 self.app.notice.set(str(exc))
             return
@@ -95,17 +100,19 @@ class UpdatePanel:
             win = self.detail_win = tk.Toplevel(self.root, bg=PAPER)
             win.title("版本与更新")
             win.transient(self.root)
-        frame = ttk.Frame(win, padding=20)
+        frame = ttk.Frame(win, padding=px(18))
         frame.pack(fill="both", expand=True)
         label(frame, f"Hola   v{APP_VERSION}", 22, bold=True).pack(anchor="w")
         label(frame, textvariable=self.status, color=GOLD).pack(anchor="w", pady=7)
-        label(frame, textvariable=self.check_error, color=GOLD, wraplength=430, justify="left").pack(
-            anchor="w"
-        )
+        if self.check_error.get():
+            label(frame, textvariable=self.check_error, color=GOLD, wraplength=px(410), justify="left").pack(
+                anchor="w", pady=(0, px(8))
+            )
         url = GITHUB_URL + "/releases"
         if self.info:
             url += "/tag/" + quote(self.info["tag"], safe="")
-            box = tk.Text(frame, width=58, height=9, wrap="word", relief="flat", bg="#f2f6f4", padx=8, pady=8)
+            box = tk.Text(frame, width=54, height=9, wrap="char", font=font(win, 13), relief="flat",
+                          bg="#f2f6f4", padx=px(8), pady=px(8))
             box.insert("1.0", self.info["notes"] or "暂无更新说明")
             box.configure(state="disabled")
             box.pack(fill="x", pady=6)

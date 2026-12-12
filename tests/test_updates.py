@@ -4,6 +4,7 @@ from hashlib import sha256
 import io
 import json
 import os
+import ssl
 import subprocess
 import base64
 import unittest
@@ -147,3 +148,46 @@ function Start-Process {
         self.network.side_effect = [URLError(r.socket.gaierror()), URLError(TimeoutError())]
         with self.assertRaisesRegex(CheckinError, "域名解析.*连接超时"):
             r.release_info()
+
+    def test_update_connections_load_roots_and_verify_hosts(self):
+        """系统根证书为空时，查询、备用发布页和下载仍载入内置 CA 并校验域名。"""
+        def empty_store():
+            return ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+        page = Asset()
+        page.geturl = lambda: r.GITHUB_URL + "/releases/tag/" + self.info["tag"]
+        self.network.side_effect = [URLError(TimeoutError()), page, self.payload]
+        with patch.object(ssl, "create_default_context", side_effect=empty_store):
+            self.assertIsNone(r.release_info()["asset"])
+            folder, _ = r.stage_update(self.info, lambda _: None, self.target)
+            self.addCleanup(folder.cleanup)
+        calls = self.network.call_args_list
+        self.assertEqual([call.kwargs["timeout"] for call in calls], [10, 12, 25])
+        for call in calls:
+            ctx = call.kwargs["context"]
+            self.assertGreater(ctx.cert_store_stats()["x509_ca"], 0)
+            self.assertTrue(ctx.check_hostname)
+            self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+
+    def test_certificate_failure_reported_once_and_download_refused(self):
+        cause = ssl.SSLCertVerificationError(1, "private-proxy.example")
+        cause.verify_code = 2
+        self.network.side_effect = URLError(cause)
+        with self.assertRaises(CheckinError) as result:
+            r.release_info()
+        text = str(result.exception)
+        self.assertEqual(text.count("证书链不完整"), 1)
+        self.assertIn("错误 2", text)
+        self.assertNotIn("private-proxy", text)
+        with self.assertRaisesRegex(CheckinError, "更新包下载失败.*证书链不完整"):
+            r.stage_update(self.info, lambda _: None, self.target)
+        self.assertEqual(self.network.call_count, 3)
+        self.assertEqual(self.target.read_bytes(), b"old")
+        self.assertEqual(list(self.target.parent.iterdir()), [self.target])
+
+    def test_distinguish_certificate_problems(self):
+        for code, hint in ((20, "证书链"), (9, "有效期"), (10, "有效期"), (62, "域名"), (18, "验证失败")):
+            with self.subTest(code=code):
+                cause = ssl.SSLCertVerificationError()
+                cause.verify_code = code
+                self.assertIn(hint, r.network_reason(URLError(cause)))
