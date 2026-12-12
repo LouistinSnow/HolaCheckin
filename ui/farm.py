@@ -1,0 +1,979 @@
+"""果果农场。读操作共享展示快照，写操作统一预览和确认。"""
+
+from datetime import datetime
+from functools import partial
+from time import monotonic, time as epoch_now
+import tkinter as tk
+from tkinter import simpledialog, ttk
+import customtkinter as ctk
+
+from core.farm import farm_enabled, farm_feed_offer, farm_land_offer, farm_time, load_farm_settings
+from core.manual import action_preview, order_shortages, steal_reason, trade_quantity
+from core.settings import BEIJING, FARM_MODES, CheckinError
+from ui.plots import PlotGrid, SeedGrid, status
+from ui.theme import Action, label, panel, table, GREEN, SUB, PAPER, GOLD, INK, BG, FONT
+
+SECTIONS = {
+    "plots": "我的农场",
+    "orders": "订单中心",
+    "inventory": "仓库",
+    "shop": "种子商店",
+    "neighbors": "邻居农场",
+    "logs": "操作记录",
+}
+
+
+def stamp(value):
+    """输入 value 为 UTC 时间字符串，返回北京时间日期和时分，精度分钟；无时间则返回横杠。"""
+    return datetime.fromtimestamp(farm_time(value), BEIJING).strftime("%m-%d %H:%M") if value else "—"
+
+
+def watered(p, now):
+    """输入 p 为地块、now 为服务器 Unix 秒数。输出是否仍可浇水的无单位标志。"""
+    return bool(
+        p["crop"]
+        and int(p["waterCount"]) < int(p["maxWaters"])
+        and (not p["matureUtc"] or farm_time(p["matureUtc"]) > now)
+    )
+
+
+class FarmPanel:
+    """托管状态和六个农场视图。"""
+
+    def __init__(self, desktop, parent):
+        """输入 desktop 为主窗口，parent 为主页面容器，无单位。无返回值。"""
+        self.app, self.root, self.parent = desktop, desktop.root, parent
+        self.selected, self.buttons = set(), []
+        self.search = tk.StringVar(self.root)
+        self.heading = tk.StringVar(self.root)
+        self.summary = tk.StringVar(self.root)
+        self.tip = tk.StringVar(self.root)
+        self.toolbar = tk.Frame(parent, bg=BG)
+        self.toolbar.pack(fill="x", pady=(0, 10))
+        label(self.toolbar, textvariable=self.heading, size=23, bold=True, bg=BG).pack(side="left")
+        self.badge = label(self.toolbar, "未加载", 13, SUB, bg=BG)
+        self.badge.pack(side="left", padx=12)
+        self.badge.configure(cursor="hand2")
+        self.badge.bind("<Button-1>", self.show_run_status)
+        card = panel(parent, 12)
+        card.shell.pack(fill="both", expand=True)
+        self.card = card
+        self.nav = tk.Frame(card, bg=PAPER)
+        self.nav.pack(fill="x")
+        self.description = label(card, textvariable=self.summary, size=13, color=SUB)
+        self.description.pack(fill="x", pady=(10, 4))
+        self.actions = tk.Frame(card, bg=PAPER)
+        self.actions.pack(fill="x", pady=(4, 9))
+        self.bottom = tk.Frame(card, bg=PAPER)
+        self.bottom.pack(side="bottom", fill="x", pady=(7, 0))
+        self.tipline = label(card, textvariable=self.tip, size=13, color=GREEN, wraplength=930)
+        self.tipline.pack(side="bottom", fill="x", pady=(6, 0))
+        self.content = tk.Frame(card, bg=PAPER)
+        self.content.pack(fill="both", expand=True)
+        self.clear()
+
+    def clear(self):
+        """清空原账号所有地块、订单、访问对象和种植选择。无输入，无返回值。"""
+        self.data, self.tree, self.section, self.page = None, None, "plots", 1
+        self.owner, self.suggest, self.shortage = None, None, 0
+        self.shop_list = False
+        self.neighbor_filter = False
+        self.order_count = None
+        self.keyword, self.stock_type, self.last_refresh = "", "全部收成", 0
+        self.search.set("")
+        self.selected.clear()
+        self.heading.set("果果农场")
+        self.summary.set("")
+        self.tip.set("")
+        self.badge.configure(text="尚未加载", fg=SUB)
+        self.reset()
+        label(self.content, "查看地块、订单与库存", 19, INK, True).pack(pady=(75, 12))
+        self.button("刷新农场", self.refresh, True, self.content, side="top")
+
+    def reset(self):
+        """清空当前分区的控件与按钮引用，保留顶部标题。无输入，无返回值。"""
+        for b in self.buttons:
+            if b in self.app.action_buttons:
+                self.app.action_buttons.remove(b)
+        self.buttons.clear()
+        for frame in (self.toolbar, self.nav, self.actions, self.content, self.bottom):
+            for widget in frame.winfo_children():
+                if frame != self.toolbar or isinstance(widget, Action):
+                    widget.destroy()
+        self.tree, self.records, self.grid = None, {}, None
+
+    def button(self, text, action, primary=False, parent=None, side="left", enabled=True):
+        """输入 text 为标题、action 为回调、primary 为强调标志、parent 为容器、side 为方向、enabled 为可用标志。输出按钮。"""
+        b = self.app.button(parent or self.actions, text, action, primary)
+        b.pack(side=side, padx=3)
+        b.allowed = enabled
+        if not enabled:
+            b.state(["disabled"])
+        self.buttons.append(b)
+        return b
+
+    def update_buttons(self, event=None):
+        """输入 event 为可选界面事件。恢复业务上仍可用的按钮，无返回值。"""
+        if not self.app.busy:
+            for b in self.buttons:
+                b.state(["!disabled" if b.allowed else "disabled"])
+
+    def go(self, section, page=1, owner=None):
+        """读取分区。输入 section 为页名、page 为页号、owner 为邻居编号，均无单位。无返回值。"""
+        if self.app.busy:
+            return
+        self.target = (section, page, owner)
+        self.last_refresh = monotonic()
+        self.app.invoke("farm-view", section=section, page=page, search=self.keyword, owner=owner)
+
+    def refresh(self):
+        """使用当前页码刷新农场快照。无输入，无返回值。"""
+        self.go(self.section, self.page, self.owner)
+
+    def tick(self):
+        """比较托管记录与界面快照。无输入，输出是否发起更新的无单位标志。"""
+        if not self.data or monotonic() - self.last_refresh < 30:
+            return False
+        self.last_refresh = monotonic()
+        if self.section == "plots" and self.grid:
+            self.grid.draw()
+        if self.section == "neighbors" and self.owner and self.data["neighbor"]:
+            neighbor = self.data["neighbor"]
+            then = farm_time(neighbor["serverUtc"])
+            now = then + monotonic() - self.received
+            # 刚成熟或解除保护时重新获取站点资格，避免继续展示已过时的禁用状态。
+            if any(
+                then < farm_time(t) <= now
+                for p in neighbor["plots"]
+                for t in (p["matureUtc"], p["protectedUntilUtc"], neighbor["protectionUntilUtc"])
+            ):
+                self.refresh()
+                return True
+        try:
+            settings = load_farm_settings()
+        except (OSError, ValueError):
+            self.tip.set("暂时无法读取托管状态，可点击刷新重试。")
+            return False
+        account = self.data["account"]
+        active = settings["active"] == account
+        if (
+            active != self.data["active"]
+            or settings["accounts"].get(account, {}).get("nextRun", 0) != self.data["nextRun"]
+        ):
+            self.refresh()
+            return True
+        if active and self.data["nextRun"] and epoch_now() > self.data["nextRun"] + 90:
+            self.badge.configure(text="● 托管延迟 · 查看详情", fg=GOLD)
+        return False
+
+    def show_run_status(self, event=None):
+        """输入 event 为可选点击事件。显示本账号托管状态与最近一轮记录，无返回值。"""
+        d = self.data
+        if not d:
+            return
+        config = d["config"]
+        lines = [
+            ("自动托管中" if d["active"] else "手动操作，托管已暂停"),
+            FARM_MODES[config["mode"]]
+            + (" · 自动喂狗" if config["feed"] else "")
+            + (" · 邻居采摘" if config["steal"] else ""),
+        ]
+        for name, key in (("上次检查", "lastRun"), ("下次检查", "nextRun")):
+            if d.get(key) and (key == "lastRun" or d["active"]):
+                lines.append(name + datetime.fromtimestamp(d[key], BEIJING).strftime("  %m-%d  %H:%M:%S"))
+        if d["active"] and d["nextRun"] and epoch_now() > d["nextRun"] + 90:
+            lines.append("后台检查已逾期。可点「立即检查」，并在托管设置中重新保存以更新 Windows 任务。")
+        if d["status"]:
+            lines.extend(("", d["status"]))
+        self.app.dialog.showinfo("托管状态", "\n".join(lines), parent=self.root)
+
+    def render(self, command, data):
+        """接收命令结果。输入 command 为命令名、data 为视图或动作回执（费用单位果果）。无返回值。"""
+        if command != "farm-view":
+            if command == "farm-action":
+                self.receipt(data)
+                self.selected.clear()
+                if self.section == "plant":
+                    self.go("plots")
+                    return
+            else:
+                self.app.notice.set(data.get("status") or "已暂停所有自动操作。")
+                if command == "farm-pause" and self.data:
+                    self.data.update(active=False, nextRun=0)
+                    self.draw()
+            self.refresh()
+            return
+        if self.data and data["account"] != self.data["account"]:
+            self.clear()
+            self.app.notice.set("农场账号已变化，请重新刷新。")
+            return
+        self.section, self.page, self.owner = self.target
+        self.data, self.s = data, data["snapshot"]
+        self.last_refresh = monotonic()
+        self.received = self.last_refresh
+        if "board" in data:
+            self.order_count = sum(
+                1
+                for o in data["board"]["items"]
+                if o["acceptedUtc"] and not o["completedUtc"] and o["canDeliver"]
+            )
+        self.app.show_balance(self.s.get("balance"))
+        self.draw()
+
+    def draw(self):
+        """根据当前页面与服务器快照生成工具栏和内容。无输入，无返回值。"""
+        self.reset()
+        d, s = self.data, self.s
+        self.manual = (
+            not d["active"] and not d["pending"] and s["rules"]["enabled"] and not s["rules"]["readOnly"]
+        )
+        self.heading.set(f"果果农场   Lv. {s['level']}")
+        badge = (
+            "● 自动托管中 · 详情" if d["active"] else ("● 托管已暂停 · 手动操作" if farm_enabled(d["config"]) else "● 手动操作")
+        )
+        self.badge.configure(text=badge, fg=GREEN if d["active"] else GOLD)
+        self.button("刷新", self.refresh, parent=self.toolbar, side="right")
+        if not s["opened"]:
+            self.summary.set("请先在 Hola 网页开通果果农场。")
+            return
+        self.button("托管设置", self.settings, parent=self.toolbar, side="right")
+        if d["active"]:
+            self.button(
+                "暂停全部",
+                partial(self.app.invoke, "farm-pause", account=d["account"]),
+                True,
+                self.toolbar,
+                "right",
+            )
+            self.button(
+                "立即检查",
+                partial(self.app.invoke, "farm-once", account=d["account"]),
+                False,
+                self.toolbar,
+                "right",
+                not d["pending"],
+            )
+        elif farm_enabled(d["config"]):
+            self.button(
+                "恢复托管", partial(self.save_config, d["config"]), True, self.toolbar, "right", not d["pending"]
+            )
+        if d["pending"]:
+            self.button("核对上次操作", self.reconcile, True, self.toolbar, "right")
+        section = {"plant": "inventory", "history": "orders"}.get(self.section, self.section)
+        for key, name in SECTIONS.items():
+            if key == "orders" and self.order_count:
+                name += f" ({self.order_count})"
+            self.button(name, partial(self.go, key), key == section, self.nav)
+        dog = farm_feed_offer(s)
+        summary = (
+            f"经验 {s['experience']} / {s['nextLevelExperience'] or '满级'}    ·    "
+            f"看门狗 Lv. {dog['level']}    ·    守护至 {stamp(dog['until'])}"
+        )
+        if d["active"] and d["nextRun"]:
+            summary += "    ·    下次检查 " + datetime.fromtimestamp(d["nextRun"], BEIJING).strftime("%H:%M:%S")
+        self.summary.set(summary)
+        self.tip.set("上次操作待核对，请核对后继续。" if d["pending"] else "已开启自动托管，暂停全部后可手动操作。" if d["active"] else "")
+        getattr(self, "show_" + self.section)()
+        if d["status"]:
+            self.app.notice.set(d["status"][:125])
+
+    def settings(self):
+        """打开托管配置，继承上次选项。无输入，无返回值。"""
+        win = tk.Toplevel(self.root, bg=PAPER)
+        win.title("自动托管设置")
+        win.transient(self.root)
+        win.grab_set()
+        body = ttk.Frame(win, padding=22)
+        body.pack()
+        config = self.data["config"]
+        crops = {f"{c['name']} · {c['code']}": c["code"] for c in self.s["rules"]["crops"] if c["enabled"]}
+        mode = tk.StringVar(win, FARM_MODES[config["mode"]])
+        crop = tk.StringVar(win, next((k for k, v in crops.items() if v == config["crop"]), ""))
+        feed, steal = tk.BooleanVar(win, config["feed"]), tk.BooleanVar(win, config["steal"])
+        for title, var, choices in (("种植模式", mode, tuple(FARM_MODES.values())), ("指定作物", crop, tuple(crops))):
+            label(body, title, 13, SUB).pack(anchor="w", pady=4)
+            ttk.Combobox(body, textvariable=var, values=choices, state="readonly", width=32).pack(
+                fill="x", pady=(0, 9)
+            )
+        for text, var in (("自动喂狗", feed), ("邻居采摘", steal)):
+            ctk.CTkSwitch(
+                body, text=text, variable=var, font=(FONT, 14), progress_color=GREEN, text_color=INK
+            ).pack(anchor="w", pady=8)
+        Action(body, "保存并启用", partial(self.confirm_config, win, mode, crop, crops, feed, steal), True).pack(
+            fill="x", pady=(12, 0)
+        )
+
+    def confirm_config(self, win, mode, crop, crops, feed, steal):
+        """输入 win 为设置窗口，mode、crop、feed、steal 为选择变量，crops 为作物编码映射，均无单位。无返回值。"""
+        code = next(k for k, v in FARM_MODES.items() if v == mode.get())
+        config = dict(
+            mode=code,
+            crop=crops.get(crop.get(), "") if code == "crop" else "",
+            feed=feed.get(),
+            steal=steal.get(),
+        )
+        if code == "crop" and not config["crop"]:
+            self.app.dialog.showinfo("指定作物", "请选择要种植的作物。", parent=win)
+            return
+        win.destroy()
+        self.save_config(config)
+
+    def save_config(self, config):
+        """输入 config 为托管配置字典，费用单位为果果。确认后保存，无返回值。"""
+        rules = self.s["rules"]
+        text = [FARM_MODES[config["mode"]]]
+        if config["mode"] == "orders":
+            text.append("将逐单接受可完成的委托，按合计缺口种植，库存足够时自动交付。")
+        if config["mode"] != "off":
+            text.append("种子不足时将自动购买可购种子。")
+        if config["feed"]:
+            text.append(f"自动喂狗，每份 {rules['dogFoodPrice']} 果果。")
+        if config["steal"]:
+            text.append(f"自动采摘，被拦截扣 {rules['catchFine']} 果果。")
+        if not farm_enabled(config):
+            self.app.invoke("farm-pause", account=self.data["account"])
+        elif self.app.dialog.askyesno("确认自动托管", "\n".join(text), parent=self.root):
+            self.app.invoke("farm-settings", account=self.data["account"], config=config)
+
+    def reconcile(self):
+        """用户确认后按原编号核对手动或托管操作。无输入，无返回值。"""
+        if self.app.dialog.askyesno("核对上次操作", "条件仍相同时，将按原编号重送同一笔请求。继续吗？", parent=self.root):
+            self.app.invoke("farm-reconcile", account=self.data["account"])
+
+    def transact(self, *intents):
+        """输入 intents 为 N 项待确认选择（交易金额单位为果果）。逐项试算并统一确认，无返回值。"""
+        if not self.manual:
+            self.tip.set("请先暂停自动操作，或核对上次请求。")
+            return
+        try:
+            # 预览按服务器时钟推进；实际提交还会重新读取最新农场。
+            snapshot = dict(
+                self.s,
+                serverUtc=datetime.fromtimestamp(
+                    farm_time(self.s["serverUtc"]) + monotonic() - self.received, BEIJING
+                ).isoformat(),
+            )
+            current = dict(self.data, snapshot=snapshot)
+            jobs = [
+                dict(intent=it, section=self.section, preview=action_preview(current, it)) for it in intents
+            ]
+        except CheckinError as exc:
+            self.tip.set(str(exc))
+            return
+        if not jobs:
+            self.tip.set("当前没有符合条件的项目。")
+            return
+        details = "\n\n".join(j["preview"]["text"] for j in jobs)
+        if jobs[0]["intent"]["action"] == "Sell":
+            amount = sum(j["preview"]["fields"]["expectedSale"]["amount"] for j in jobs)
+            details = f"预计共到账 {amount} 果果。\n" + details
+        if len(details) > 600:
+            details = f"共 {len(jobs)} 项，依次处理，任一操作失败时停止。\n" + details[:520] + "…"
+        if self.app.dialog.askyesno("确认农场操作", details, parent=self.root):
+            self.app.invoke("farm-action", account=self.data["account"], jobs=jobs)
+
+    def receipt(self, result):
+        """输入 result 为一批服务端回执，金额单位为果果。更新余额和交易摘要，无返回值。"""
+        messages = []
+        for r in result["receipts"]:
+            if r["succeeded"]:
+                self.app.show_balance(r.get("balance"))
+            order = r.get("orderReceipt")
+            if order:
+                reward = (order.get("rewardSeed") or {}).get("name") or f"加奖 {order['bonus']} 果果"
+                messages.append(f"交付成功 · 货款 {order['saleValue']} 果果 · {reward} · 经验 {order['experience']}")
+            elif r["succeeded"]:
+                messages.append(r.get("message") or "操作成功")
+        if result["failure"]:
+            messages.append(result["failure"])
+        summary = "\n".join(messages)
+        self.app.notice.set(summary[:140])
+        self.app.dialog.showinfo("农场回执", summary[:750], parent=self.root)
+
+    def listing(self, columns, rows, select=None, tag=None):
+        """输入 columns 为表头与像素宽度，rows 为 N 对原始记录及显示值，select 为可选回调，tag 为样式回调。无返回值。"""
+        self.tree = table(self.content, columns)
+        for i, (record, values) in enumerate(rows):
+            self.records[str(i)] = record
+            tags = (["stripe"] if i % 2 else []) + ([tag(record)] if tag else [])
+            self.tree.insert("", "end", iid=str(i), values=values, tags=tags)
+        if select:
+            self.tree.bind("<<TreeviewSelect>>", select)
+        if not rows:
+            self.tip.set("暂无记录。")
+
+    def pick(self):
+        """无输入，返回当前选中的单条数据或 None，记录无固定单位。"""
+        selection = self.tree.selection()
+        if not selection:
+            self.tip.set("请先在列表中选择一项。")
+            return None
+        return self.records[selection[0]]
+
+    def pager(self, size):
+        """输入 size 为单页条数。生成翻页操作，无返回值。"""
+        page = self.data["page"]
+        self.page = int(page["page"])
+        last = max(1, (int(page["total"]) + size - 1) // size)
+        self.button(
+            "下一页",
+            partial(self.go, self.section, self.page + 1),
+            False,
+            self.bottom,
+            "right",
+            self.page < last,
+        )
+        self.button(
+            "上一页", partial(self.go, self.section, self.page - 1), False, self.bottom, "right", self.page > 1
+        )
+        label(self.bottom, f"第 {self.page} / {last} 页", 13, SUB).pack(side="right", padx=8)
+
+    def show_plots(self):
+        """显示多选地块与当前允许的操作。无输入，无返回值。"""
+        self.selected.intersection_update(int(p["slot"]) for p in self.s["plots"])
+        for title, cmd in (
+            ("种植", "Plant"),
+            ("浇水", "Water"),
+            ("收获", "Harvest"),
+            ("一键浇水", "WaterAll"),
+            ("一键收获", "HarvestAll"),
+        ):
+            self.button(title, partial(self.plot_action, cmd), cmd == "Plant", enabled=self.manual)
+        for title, cmd in (("喂狗", "FeedDog"), ("升级土地", "UpgradeSoil"), ("开垦地块", "Expand")):
+            self.button(title, partial(self.land, cmd), side="right", enabled=self.manual)
+        grid = self.grid = PlotGrid(self.content, self.s, self.selected, self.selection_note)
+        scroll = ttk.Scrollbar(self.content, orient="vertical", command=grid.yview)
+        grid.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        grid.pack(fill="both", expand=True)
+        self.selection_note()
+
+    def selection_note(self):
+        """显示所选地块和操作提示。无输入，无返回值。"""
+        if self.manual:
+            self.tip.set(
+                f"已选 {len(self.selected)} 块地    ·    点击地块可多选，再点击取消选择。"
+                if self.selected
+                else "选择一块或多块地，点击上方按钮操作。一键操作会处理全部符合条件的地块。"
+            )
+
+    def plot_action(self, action):
+        """输入 action 为播种、收获或浇水动作名字符串。无返回值。"""
+        now = farm_time(self.s["serverUtc"]) + monotonic() - self.received
+        slots = sorted(self.selected)
+        if action == "Plant":
+            if not slots or any(
+                (not p["unlocked"] or p["crop"]) for p in self.s["plots"] if int(p["slot"]) in slots
+            ):
+                self.tip.set("请先选择要播种的空地。")
+                return
+            self.go("plant")
+            return
+        if action.endswith("All"):
+            action = action[:-3]
+            slots = [
+                int(p["slot"])
+                for p in self.s["plots"]
+                if (watered(p, now) if action == "Water" else status(p, now)[1] == GREEN)
+            ]
+        if not slots:
+            self.tip.set("请选择地块，或检查是否有可操作的作物。")
+            return
+        self.transact(dict(action=action, slots=slots))
+
+    def land(self, action):
+        """输入 action 为单个土地或喂狗动作名。按果果报价确认，无返回值。"""
+        if action == "FeedDog":
+            offer = farm_feed_offer(self.s)
+            title = "喂狗"
+        else:
+            if len(self.selected) != 1:
+                self.tip.set("请只选择一块地。")
+                return
+            plot = next(p for p in self.s["plots"] if int(p["slot"]) in self.selected)
+            offer = farm_land_offer(self.s, plot)
+            if not offer or offer["action"] != action:
+                self.tip.set("该地块当前不能执行此操作。")
+                return
+            title = ("开垦" if action == "Expand" else "升级") + f" {plot['slot']} 号地"
+        if offer["reason"]:
+            self.tip.set(offer["reason"])
+            return
+        offer["version"] = str(self.s["version"])
+        if self.app.dialog.askyesno(title, f"确认支付 {offer['price']} 果果{title}？", parent=self.root):
+            self.app.invoke(
+                "farm-feed" if action == "FeedDog" else "farm-land",
+                account=self.data["account"],
+                expected=offer,
+            )
+
+    def show_plant(self):
+        """按地块数量选择一个种子批次。无输入，无返回值。"""
+        self.button("返回地块", partial(self.go, "plots"))
+        self.button(f"种植到 {len(self.selected)} 块地", self.plant, True, enabled=self.manual)
+        self.button("前往商店", partial(self.go, "shop"))
+        self.seed_table()
+
+    def seed_table(self):
+        """按种子批次显示剩余包数及生长时间。无输入，无返回值。"""
+        rows = [
+            (
+                b,
+                (
+                    b["crop"]["name"],
+                    b["quantity"],
+                    b["crop"]["growthMinutes"],
+                    b["crop"]["yield"],
+                    "新手" if b["tutorial"] else "普通",
+                ),
+            )
+            for b in self.data["seeds"]
+        ]
+        self.listing(
+            [
+                ("name", "作物", 180),
+                ("n", "库存 / 包", 100),
+                ("min", "基础耗时 / 分钟", 160),
+                ("qty", "基础产量", 120),
+                ("type", "批次", 100),
+            ],
+            rows,
+        )
+        self.focus_crop("crop")
+
+    def focus_crop(self, field=None):
+        """输入 field 为可选的作物子字段名。自动选中来自订单的目标作物，无返回值。"""
+        if self.suggest:
+            for i, r in self.records.items():
+                if (r[field] if field else r)["code"] == self.suggest:
+                    self.tree.selection_set(i)
+                    self.tree.see(i)
+                    break
+
+    def plant(self):
+        """使用所选库存批次播种。无输入，无返回值。"""
+        b = self.pick()
+        if b:
+            self.transact(dict(action="Plant", slots=sorted(self.selected), id=b["id"]))
+
+    def show_inventory(self):
+        """按来源查看仓库，可按数量或全部可售数量出售。无输入，无返回值。"""
+        for text in ("全部收成", "自种收成", "偷菜收成", "种子"):
+            self.button(text, partial(self.stock, text), text == self.stock_type)
+        if self.stock_type == "种子":
+            self.button("去种植", self.choose_empty, side="right", enabled=self.manual)
+            self.seed_table()
+            return
+        self.button("出售本组全部", partial(self.sell, True), side="right", enabled=self.manual)
+        self.button("按数量出售", partial(self.sell, False), True, side="right", enabled=self.manual)
+        self.button("出售全部可售", partial(self.sell, True, True), side="right", enabled=self.manual)
+        self.groups = [
+            g
+            for g in self.data["produce"]
+            if self.stock_type == "全部收成" or (self.stock_type == "偷菜收成") == g["stolen"]
+        ]
+        rows = [
+            (
+                g,
+                (
+                    g["crop"]["name"],
+                    "邻居采摘" if g["stolen"] else "自种",
+                    g["quantity"],
+                    g.get("reservedQuantity", 0),
+                    trade_quantity(g),
+                    g["crop"]["unitPrice"],
+                    int(g["crop"]["unitPrice"]) * trade_quantity(g),
+                ),
+            )
+            for g in self.groups
+        ]
+        self.listing(
+            [
+                ("name", "作物", 150),
+                ("src", "来源", 120),
+                ("qty", "库存", 90),
+                ("hold", "订单预留", 110),
+                ("can", "可售", 80),
+                ("price", "单价", 80),
+                ("amount", "预计到账 / 果果", 145),
+            ],
+            rows,
+        )
+        if rows:
+            self.tip.set("出售会保留已接订单所需的库存。批量出售仅处理当前分类。")
+
+    def stock(self, category):
+        """输入 category 为仓库分类名称。切换本地显示，无返回值。"""
+        self.stock_type = category
+        self.draw()
+
+    def sell(self, all_units, every=False):
+        """输入 all_units、every 为是否全量及跨组出售的标志，均无单位。无返回值。"""
+        groups = self.groups if every else [self.pick()]
+        intents = []
+        for g in groups:
+            if not g or not trade_quantity(g):
+                continue
+            price = int(g["crop"]["unitPrice"])
+            qty = (
+                trade_quantity(g)
+                if all_units
+                else simpledialog.askinteger(
+                    "出售作物",
+                    f"单价 {price} 果果，输入出售数量",
+                    parent=self.root,
+                    minvalue=1,
+                    maxvalue=min(100, trade_quantity(g)),
+                    initialvalue=1,
+                )
+            )
+            if not qty:
+                return
+            intents.append(
+                dict(
+                    action="Sell", group=(g["crop"]["code"], price, g["stolen"]), all=all_units, quantity=qty
+                )
+            )
+        self.transact(*intents)
+
+    def toggle_shop(self):
+        """切换商店表格与卡片。无输入，无返回值。"""
+        self.shop_list = not self.shop_list
+        self.draw()
+
+    def select_seed(self, index):
+        """输入 index 为当前商品行号（无单位）。同步列表和卡片选中项，无返回值。"""
+        self.tree.selection_set(str(index))
+        crop = self.records[str(index)]
+        self.tip.set(f"{crop['name']}    ·    " + (crop.get("description") or "选择购买种子或前往种植。"))
+
+    def show_shop(self):
+        """按规则列出种子价格和基础种植收益（果果）。无输入，无返回值。"""
+        self.button("切换卡片" if self.shop_list else "切换列表", self.toggle_shop, side="right")
+        self.button("购买种子", self.buy, True, enabled=self.manual)
+        self.button("去种植", self.choose_empty, enabled=self.manual)
+        rows = []
+        for c in self.s["rules"]["crops"]:
+            if not c["enabled"]:
+                continue
+            state = (
+                "订单专属"
+                if c["orderOnly"]
+                else "商城回礼"
+                if c.get("shopGift")
+                else f"需 {c['requiredLevel']} 级"
+                if int(c["requiredLevel"]) > int(self.s["level"])
+                else "可购买"
+                if self.s["rules"]["purchasesEnabled"]
+                else "暂停购买"
+            )
+            net = int(c["yield"]) * int(c["unitPrice"]) - int(c["seedPrice"])
+            rows.append(
+                (c, (c["name"], c["seedPrice"], c["growthMinutes"], c["yield"], c["unitPrice"], net, state))
+            )
+        self.listing(
+            [
+                ("crop", "作物", 145),
+                ("cost", "种子 / 果果", 120),
+                ("min", "成熟 / 分钟", 120),
+                ("yield", "基础产量", 110),
+                ("price", "售价", 80),
+                ("net", "基础净收益", 120),
+                ("state", "购买条件", 130),
+            ],
+            rows,
+        )
+        self.focus_crop()
+        if not self.shop_list and rows:
+            self.tree.master.pack_forget()
+            grid = SeedGrid(self.content, rows, self.suggest, self.select_seed)
+            scroll = ttk.Scrollbar(self.content, orient="vertical", command=grid.yview)
+            grid.configure(yscrollcommand=scroll.set)
+            scroll.pack(side="right", fill="y")
+            grid.pack(fill="both", expand=True)
+            grid.bind("<Double-1>", lambda e: self.buy() if self.manual and not self.app.busy else None)
+            if self.tree.selection():
+                grid.update_idletasks()
+                index = int(self.tree.selection()[0])
+                grid.yview_moveto((index // grid.cols) / max(1, (len(rows) + grid.cols - 1) // grid.cols))
+        if self.shortage:
+            self.tip.set(f"已定位订单所缺作物，扣除预计收成后还缺 {self.shortage} 个。")
+
+    def buy(self):
+        """按当前单价选择购买包数，按预计缺口推荐购买量。无输入，无返回值。"""
+        c = self.pick()
+        if not c:
+            return
+        n = max(1, int(c["yield"]))
+        rec = min(100, max(1, (self.shortage + n - 1) // n)) if self.suggest == c["code"] else 1
+        qty = simpledialog.askinteger(
+            "购买种子",
+            f"{c['name']}  ·  每包 {c['seedPrice']} 果果\n购买数量（包）",
+            minvalue=1,
+            maxvalue=100,
+            initialvalue=rec,
+            parent=self.root,
+        )
+        if qty:
+            self.suggest = c["code"]
+            self.transact(dict(action="BuySeeds", code=c["code"], quantity=qty))
+
+    def choose_empty(self):
+        """根据作物基础产量选取推荐空地。无输入，无返回值。"""
+        record = self.pick()
+        if record:
+            crop = record.get("crop", record)
+            if self.suggest != crop["code"]:
+                self.shortage = 0
+            self.suggest = crop["code"]
+            self.to_plant(crop)
+
+    def to_plant(self, crop):
+        """输入 crop 为单个作物规则（产量单位为个）。按缺口推荐地块，无返回值。"""
+        free = [int(p["slot"]) for p in self.s["plots"] if p["unlocked"] and not p["crop"]]
+        if not free:
+            self.tip.set("暂无空地。")
+            return
+        n = max(1, int(crop["yield"]))
+        self.selected = set(free[: max(1, (self.shortage + n - 1) // n)])
+        self.go("plant")
+
+    def show_orders(self):
+        """查看订单、库存进度、货款及种子奖励。无输入，无返回值。"""
+        b = self.data["board"]
+        self.summary.set(
+            f"今日完成 {b['completedToday']}    ·    累计 {b['completedTotal']}    ·    今日可换 {b['replacementsLeft']} 次"
+            f"    ·    下次刷新 {stamp(b['nextRefreshUtc'])}    ·    可获种子 {b['seedRewardsLeft']} 次"
+        )
+        for name, action in (
+            ("接受", "AcceptOrder"),
+            ("交付", "DeliverOrder"),
+            ("换单", "ReplaceOrder"),
+            ("放弃", "AbandonOrder"),
+        ):
+            self.button(name, partial(self.order, action), action == "DeliverOrder", enabled=self.manual)
+        self.button("一键交付", partial(self.order, "all"), enabled=self.manual)
+        self.button("历史订单", partial(self.go, "history"), side="right")
+        if b["needsRefresh"]:
+            self.button(
+                "生成今日订单",
+                partial(self.transact, dict(action="PrepareOrders")),
+                True,
+                side="right",
+                enabled=self.manual,
+            )
+        self.button("去种植", partial(self.shortcut, False), parent=self.bottom, enabled=self.manual)
+        self.button("去商店", partial(self.shortcut, True), parent=self.bottom, enabled=self.manual)
+        rows = []
+        for o in b["items"]:
+            state = (
+                "已完成"
+                if o["completedUtc"]
+                else "待接受"
+                if not o["acceptedUtc"]
+                else "可交付"
+                if o["canDeliver"]
+                else "进行中"
+            )
+            needs = " · ".join(f"{i['crop']['name']} {i['owned']}/{i['quantity']}" for i in o["items"])
+            rows.append(
+                (o, (o["customer"]["title"], needs, o["saleValue"], o["bonus"], o["experience"], state))
+            )
+        self.listing(
+            [
+                ("title", "委托", 180),
+                ("need", "库存 / 需要", 280),
+                ("amount", "货款", 76),
+                ("reward", "加奖", 76),
+                ("xp", "经验", 65),
+                ("status", "状态", 96),
+            ],
+            rows,
+            self.order_detail,
+            lambda o: "success"
+            if o["canDeliver"] and o["acceptedUtc"]
+            else "active"
+            if o["acceptedUtc"]
+            else "quiet",
+        )
+        count = sum(1 for o in b["items"] if o["acceptedUtc"] and not o["completedUtc"] and o["canDeliver"])
+        if count:
+            label(self.bottom, f"● 可交付 {count} 单", 14, GREEN, True).pack(side="right", padx=8)
+
+    def order_detail(self, event=None):
+        """输入 event 为选择事件，展示订单明细与回礼概率，无返回值。"""
+        o = self.pick()
+        if o:
+            info = "、".join(f"{i['crop']['name']} {i['owned']}/{i['quantity']}" for i in o["items"])
+            self.tip.set(
+                f"{o['customer']['name']}  ·  {info}  ·  种子回礼概率 {o.get('seedChancePercent',0)}%（替代加奖）"
+            )
+
+    def order(self, action):
+        """输入 action 为单笔订单动作或一键交付标记。只处理已确认的订单，无返回值。"""
+        if action == "all":
+            self.transact(
+                *(
+                    dict(action="DeliverOrder", id=o["id"])
+                    for o in self.data["board"]["items"]
+                    if o["acceptedUtc"] and not o["completedUtc"] and o["canDeliver"]
+                )
+            )
+        else:
+            o = self.pick()
+            if o:
+                self.transact(dict(action=action, id=o["id"]))
+
+    def shortcut(self, shop):
+        """输入 shop 为是否前往商店的布尔标志。定位第一种有缺口的作物，无返回值。"""
+        o = self.pick()
+        if not o:
+            return
+        board = self.data["board"]
+        if not o["acceptedUtc"]:
+            board = {"items": [dict(o, acceptedUtc=True)]}
+        short = order_shortages(board, self.s)
+        crop = next((i["crop"] for i in o["items"] if short[i["crop"]["code"]]), None)
+        if not crop:
+            self.tip.set("当前库存和在种作物的预计收成已满足需求。")
+            return
+        self.suggest = crop["code"]
+        self.shortage = short[self.suggest]
+        self.go("shop") if shop else self.to_plant(crop)
+
+    def show_history(self):
+        """显示已交付订单的实际奖励。无输入，无返回值。"""
+        self.button("返回订单板", partial(self.go, "orders"))
+        self.pager(20)
+        self.listing(
+            [
+                ("time", "交付时间", 145),
+                ("order", "订单", 160),
+                ("items", "交付内容", 230),
+                ("amount", "货款", 75),
+                ("bonus", "加奖", 75),
+                ("xp", "经验", 70),
+                ("seed", "种子", 110),
+            ],
+            [
+                (
+                    o,
+                    (
+                        stamp(o["completedUtc"]),
+                        o["customer"]["title"],
+                        "、".join(f"{i['crop']['name']} × {i['quantity']}" for i in o["items"]),
+                        o["saleValue"],
+                        o["bonus"],
+                        o["experience"],
+                        (o.get("rewardSeed") or {}).get("name", "—"),
+                    ),
+                )
+                for o in self.data["page"]["items"]
+            ],
+        )
+
+    def filter_visits(self):
+        """在已进入的邻居地块中筛选当前可摘项。无输入，无返回值。"""
+        self.neighbor_filter = not self.neighbor_filter
+        self.draw()
+
+    def show_neighbors(self):
+        """展示邻居目录或某一户可见地块。无输入，无返回值。"""
+        if self.owner:
+            self.button("返回邻居", partial(self.go, "neighbors", self.page))
+            n = self.data["neighbor"]
+            if not n:
+                self.tip.set("该农场已不可访问。")
+                return
+            self.button("偷菜", partial(self.visit, "Steal"), True, enabled=self.manual)
+            self.button("全部地块" if self.neighbor_filter else "仅看可偷", self.filter_visits, side="right")
+            self.button(
+                "帮忙浇水", partial(self.visit, "Water"), enabled=self.manual and n["rules"]["allowNeighborWater"]
+            )
+            self.summary.set(
+                f"{n['ownerName']}  ·  农场 {n['level']} 级    ·    拦截概率 {n['dogCatchPercent']}%"
+                f"    ·    今日剩余 {max(0,int(self.s['rules']['theftDailyAttempts'])-int(self.s['dailyTheftAttempts']))} 次"
+            )
+            rows = []
+            for p in n["plots"]:
+                reason = steal_reason(n, p)
+                if self.neighbor_filter and reason:
+                    continue
+                name = p["crop"]["name"] if p["crop"] else "—"
+                protect = max(farm_time(n["protectionUntilUtc"]), farm_time(p["protectedUntilUtc"]))
+                end = datetime.fromtimestamp(protect, BEIJING).strftime("%m-%d %H:%M") if protect else "—"
+                rows.append(
+                    (
+                        p,
+                        (
+                            p["slot"],
+                            name,
+                            stamp(p["matureUtc"]),
+                            end,
+                            "—" if reason else p.get("stealableQuantity", "待结算"),
+                            reason or "可偷菜",
+                        ),
+                    )
+                )
+            self.listing(
+                [
+                    ("slot", "地块", 60),
+                    ("crop", "作物", 120),
+                    ("time", "成熟时间", 145),
+                    ("guard", "保护结束", 145),
+                    ("qty", "可摘", 80),
+                    ("status", "采摘资格", 230),
+                ],
+                rows,
+                tag=lambda p: "quiet" if steal_reason(n, p) else "success",
+            )
+            if rows and self.manual:
+                self.tip.set("选中显示「可偷菜」的地块，再点击偷菜。每次只采摘所选的一块地。")
+            return
+        entry = ttk.Entry(self.actions, textvariable=self.search, width=23)
+        entry.pack(side="left", padx=(3, 9))
+        entry.bind("<Return>", self.find)
+        self.button("搜索", self.find)
+        self.button("进入农场", self.enter, True)
+        self.pager(20)
+        self.listing(
+            [("name", "邻居", 210), ("level", "农场等级", 120), ("plots", "地块数", 120), ("mature", "已成熟", 120)],
+            [
+                (n, (n["name"], n["level"], n["plotCount"], n["matureCount"]))
+                for n in self.data["page"]["items"]
+            ],
+        )
+        self.tree.bind("<Double-1>", self.enter)
+        self.tip.set("成熟地块可能仍处于保护期，进入农场后可查看实际可摘数量。")
+
+    def find(self, event=None):
+        """输入 event 为可选按键事件。按关键词从第一页开始查询，无返回值。"""
+        self.keyword = self.search.get().strip()
+        self.go("neighbors")
+
+    def enter(self, event=None):
+        """输入 event 为可选鼠标事件。打开已选邻居，无返回值。"""
+        record = self.pick()
+        if record:
+            self.go("neighbors", self.page, record["userId"])
+
+    def visit(self, action):
+        """输入 action 为采摘或浇水动作名。选取一块地提交确认，无返回值。"""
+        p = self.pick()
+        if p:
+            self.transact(dict(action=action, owner=self.owner, slots=[int(p["slot"])]))
+
+    def show_logs(self):
+        """分页查看当前账号的服务端操作记录。无输入，无返回值。"""
+        self.pager(30)
+        self.listing(
+            [("date", "北京时间", 150), ("type", "类别", 150), ("text", "操作内容", 565)],
+            [(r, (stamp(r["createdUtc"]), r["kind"], r["text"])) for r in self.data["page"]["items"]],
+        )
+        self.tree.bind("<<TreeviewSelect>>", self.log_detail)
+
+    def log_detail(self, event):
+        """输入 event 为行选择事件。显示完整记录，无返回值。"""
+        record = self.pick()
+        if record:
+            self.tip.set(record["text"])

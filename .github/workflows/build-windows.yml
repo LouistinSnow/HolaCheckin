@@ -1,7 +1,10 @@
 name: Build Windows EXE
 
-"on":
+on:
   workflow_dispatch:
+  push:
+    tags:
+      - "v*.*.*"
 
 permissions:
   contents: read
@@ -15,20 +18,16 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
-      - name: Check Python syntax
-        run: python -m py_compile hola_checkin.py HolaCheckin.pyw
-      - name: Install PyInstaller
-        run: python -m pip install "PyInstaller==6.22.3"
-      - name: Build HolaCheckin.exe
-        run: >-
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name HolaCheckin
-          --icon "Hola.ico"
-          --add-data "Hola.ico:."
-          --add-data "HolaCheckin-使用说明.txt:."
-          hola_checkin.py
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: python -m pip install -r requirements.txt "PyInstaller==6.22.3"
+      - name: Run offline tests and build Windows packages
+        run: ./build.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: HolaCheckin-Windows
           path: dist/HolaCheckin.exe
-          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Release-package
+          path: dist/HolaCheckin-Windows.zip

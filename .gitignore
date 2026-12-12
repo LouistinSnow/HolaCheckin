@@ -18,3 +18,4 @@ openapi.json
 *.log
 Thumbs.db
 Desktop.ini
+.stage/

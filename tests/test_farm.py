@@ -1,0 +1,576 @@
+"""农场、订单、仓库和邻居操作全部使用模拟数据。"""
+
+from copy import deepcopy
+import json
+from unittest import TestCase
+from unittest.mock import Mock, patch
+from contextlib import nullcontext
+
+from core.settings import CheckinError, FARM_DEFAULTS
+from core.farm import Farm, farm_time, operate_farm, run_farm_worker
+from core.manual import action_preview, trade_quantity, order_shortages
+
+
+def example():
+    """无输入。返回单个离线农场视图，作物单位为个、价格为果果、时间为 UTC。"""
+    carrots = dict(
+        code="carrot",
+        name="胡萝卜",
+        unitPrice=2,
+        seedPrice=4,
+        growthMinutes=30,
+        enabled=True,
+        requiredLevel=1,
+        orderOnly=False,
+        maxRewardYield=0,
+        **{"yield": 8},
+    )
+    crops = [dict(carrots, code=c, name=n) for c, n in (("carrot", "胡萝卜"), ("tomato", "番茄"), ("corn", "玉米"))]
+    plots = [
+        dict(
+            slot=i,
+            unlocked=i < 6,
+            soilLevel=2,
+            seasonId=str(i) if i < 5 else None,
+            crop=crops[(i - 1) % 3] if i < 5 else None,
+            plantedUtc="2026-12-12T05:30:00Z",
+            matureUtc=("2026-12-12T07:00:00Z" if i == 1 else "2026-12-12T09:00:00Z") if i < 5 else None,
+            waterCount=0,
+            maxWaters=3,
+            attempted=False,
+            canSteal=i == 1,
+            stealableQuantity=2,
+            stolen=0,
+            protectedUntilUtc=None,
+            **{"yield": 8},
+        )
+        for i in range(1, 7)
+    ]
+    s = dict(
+        ownerName="测试账号",
+        ownerId="owner",
+        serverUtc="2026-12-12T07:45:00Z",
+        version=1,
+        isOwner=True,
+        rules=dict(
+            enabled=True,
+            readOnly=False,
+            crops=crops,
+            purchasesEnabled=True,
+            theftDailyAttempts=10,
+            theftDailyValue=200,
+            theftPerFarmAttempts=4,
+            theftEnabled=True,
+            theftMinLevel=2,
+            soils=[dict(level=2, yieldPercent=0)],
+            tutorialYield=5,
+            dogFoodPrice=5,
+            dogMaxHours=24,
+            allowNeighborWater=True,
+            catchFine=5,
+            catchCooldownMinutes=10,
+        ),
+        level=8,
+        opened=True,
+        plots=plots,
+        dogLevel=2,
+        dogFedUntilUtc="2026-12-12T10:30:00Z",
+        balance=1280,
+        experience=60,
+        nextLevelExperience=120,
+        dailyTheftAttempts=0,
+        dailyTheftValue=0,
+        protectionUntilUtc=None,
+        dogCatchPercent=15,
+    )
+    customer = dict(title="新鲜蔬菜", name="邻居", message="测试")
+    order = dict(
+        id="order",
+        slot=1,
+        customer=customer,
+        items=[dict(crop=carrots, owned=20, quantity=5)],
+        acceptedUtc="2026-12-12T01:02:03Z",
+        completedUtc=None,
+        status="Accepted",
+        canDeliver=True,
+        saleValue=10,
+        bonus=3,
+        experience=5,
+    )
+    board = dict(
+        enabled=True,
+        version=1,
+        slots=2,
+        needsRefresh=False,
+        items=[order, dict(deepcopy(order), id="other", slot=2, acceptedUtc=None, status="Available")],
+        completedToday=2,
+        completedTotal=27,
+        replacementsLeft=1,
+        nextRefreshUtc="2026-12-12T16:00:00Z",
+        seedRewardsLeft=1,
+    )
+    return dict(
+        snapshot=s,
+        neighbor=dict(deepcopy(s), ownerId="neighbor", ownerName="小林", isOwner=False),
+        account="mock",
+        active=False,
+        pending=False,
+        status="",
+        config=FARM_DEFAULTS,
+        nextRun=0,
+        section="plots",
+        board=board,
+        seeds=[dict(crop=carrots, id="batch", quantity=3, tutorial=False)],
+        produce=[dict(crop=carrots, quantity=20, reservedQuantity=5, stolen=x) for x in (False, True)],
+    )
+
+
+class FarmTests(TestCase):
+    def setUp(self):
+        """无输入。建立模拟客户端、账号和收成，无返回值。"""
+        self.data = example()
+        self.api = Mock(origin="https://example.invalid", token="test")
+        self.api.request.return_value = 200, self.data["snapshot"]
+        self.farm = Farm(self.api, dict(active=None, accounts={}))
+        self.farm.save = Mock()
+
+    def test_preview_actions(self):
+        """所有手动动作必须产生已确认的指令。无输入，无返回值。"""
+        for intent in [
+            dict(action="Plant", slots=[5], id="batch"),
+            dict(action="Water", slots=[2, 3]),
+            dict(action="Water", slots=[2], owner="neighbor"),
+            dict(action="Harvest", slots=[1]),
+            dict(action="BuySeeds", code="carrot", quantity=2),
+            dict(action="AcceptOrder", id="other"),
+            dict(action="DeliverOrder", id="order"),
+            dict(action="ReplaceOrder", id="other"),
+            dict(action="AbandonOrder", id="order"),
+            dict(action="Steal", owner="neighbor", slots=[1]),
+        ]:
+            with self.subTest(intent=intent):
+                preview = action_preview(self.data, intent)
+                self.assertEqual(preview["action"], intent["action"])
+                if intent.get("owner") and intent["action"] == "Water":
+                    self.assertEqual(preview["fields"]["itemId"], "2")
+                if intent["action"] == "Steal":
+                    self.assertEqual(preview["fields"]["expectedCatchPercent"], 15)
+
+    def test_sale(self):
+        """只出售订单预留之外的自种或采摘作物。无输入，无返回值。"""
+        for stolen in (True, False):
+            intent = dict(action="Sell", group=("carrot", 2, stolen), quantity=15, all=True)
+            fields = action_preview(self.data, intent)["fields"]
+            self.assertEqual(fields["expectedSale"], dict(quantity=15, amount=30))
+            self.assertTrue(fields["preserveOrderProduce"])
+            self.assertEqual(fields["saleGroup"]["stolen"], stolen)
+            self.assertEqual(trade_quantity(self.data["produce"][0]), 15)
+            with self.assertRaises(CheckinError):
+                action_preview(self.data, dict(intent, quantity=16))
+
+    def test_order_needs(self):
+        """只统计已接订单，扣除库存和预计净收成。无输入，无返回值。"""
+        self.data["board"]["items"][0]["items"][0]["quantity"] = 40
+        self.assertEqual(order_shortages(self.data["board"], self.data["snapshot"]), {"carrot": 4})
+
+    def test_stop_on_change(self):
+        """检查防止种子改价和自动模式下手动提交。无输入，无返回值。"""
+        intent = dict(action="BuySeeds", code="carrot", quantity=2)
+        job = dict(section="shop", intent=intent, preview=action_preview(self.data, intent))
+        self.farm.settings["active"] = self.farm.account
+        with self.assertRaises(CheckinError):
+            self.farm.manual_batch([job])
+        self.farm.settings["active"] = None
+        self.api.reset_mock()
+        self.farm.snapshot["rules"]["crops"][0]["seedPrice"] = 9
+        self.assertTrue(self.farm.manual_batch([job])["failure"])
+        self.api.request.assert_not_called()
+
+    def test_pause_offline(self):
+        """不联网暂停任务，原配置保留。无输入，无返回值。"""
+        cfg = dict(FARM_DEFAULTS, mode="orders", feed=True, steal=True)
+        settings = {"active": "a", "accounts": {"a": {"config": cfg}}}
+        with (
+            patch("core.farm.farm_lock", return_value=nullcontext()),
+            patch("core.farm.load_farm_settings", return_value=settings),
+            patch("core.farm.save_farm_settings"),
+            patch("core.farm.WindowsScheduler"),
+            patch("core.farm.HolaApi") as api,
+        ):
+            operate_farm("farm-pause", account="a")
+            self.assertIsNone(settings["active"])
+            self.assertTrue(settings["accounts"]["a"]["config"]["feed"])
+            api.assert_not_called()
+
+    def test_pending(self):
+        """结果未知时托管不得重发手动指令，核对时保留请求编号。无输入，无返回值。"""
+        intent = dict(action="Water", slots=[2])
+        job = dict(section="plots", intent=intent, preview=action_preview(self.data, intent))
+        self.api.request.side_effect = [
+            CheckinError("超时"),
+            (200, dict(succeeded=True)),
+            (200, self.data["snapshot"]),
+        ]
+        self.assertTrue(self.farm.manual_batch([job])["pending"])
+        saved = deepcopy(self.farm.state["pending"])
+        self.assertFalse(self.farm.reconcile(True))
+        self.assertTrue(self.farm.reconcile(False))
+        self.assertEqual(self.api.request.call_args_list[-2].kwargs["body"], saved["body"])
+        self.assertEqual(json.loads(saved["body"])["slots"], [2])
+
+    def test_source_groups(self):
+        """完整仓库包含邻居收成，托管出售仅使用自种部分。无输入，无返回值。"""
+        self.farm.read = Mock(
+            return_value=dict(
+                page=1, seeds=[], seedTotal=0, produceGroupTotal=2, produceGroups=self.data["produce"]
+            )
+        )
+        self.assertEqual(len(self.farm.inventory()[1]), 1)
+        self.assertEqual(len(self.farm.inventory(True)[1]), 2)
+
+    def test_delivery_batch(self):
+        """第二单提交前重新检查库存，库存若被前一单耗尽则保留第一单结果。无输入，无返回值。"""
+        board = self.data["board"]
+        first, second = board["items"]
+        second.update(status="Accepted", acceptedUtc=first["acceptedUtc"])
+        jobs = []
+        for order in board["items"]:
+            intent = dict(action="DeliverOrder", id=order["id"])
+            jobs.append(dict(section="orders", intent=intent, preview=action_preview(self.data, intent)))
+        for available in (False, True):
+            with self.subTest(available=available):
+                updated = deepcopy(board)
+                updated["items"][0]["completedUtc"] = "2026-12-12T07:55:00Z"
+                updated["items"][1]["canDeliver"] = available
+                self.api.request.reset_mock()
+                self.api.request.side_effect = [
+                    (200, board),
+                    (200, dict(succeeded=True, orderReceipt=first)),
+                    (200, self.data["snapshot"]),
+                    (200, updated),
+                    (200, dict(succeeded=True, orderReceipt=second)),
+                ]
+                result = self.farm.manual_batch(jobs)
+                posts = [
+                    json.loads(c.kwargs["body"])
+                    for c in self.api.request.call_args_list
+                    if c.args[0] == "POST"
+                ]
+                self.assertEqual([p["itemId"] for p in posts], ["order", "other"] if available else ["order"])
+                self.assertEqual(len(result["receipts"]), len(posts))
+                self.assertEqual(bool(result["failure"]), not available)
+                self.assertEqual(len(set(p["operationId"] for p in posts)), len(posts))
+
+    def visits(self, result=None):
+        """输入 result 为单次模拟采摘回执或 None，产量单位为个。返回所有已提交的模拟指令列表。"""
+        farm = self.farm
+        farm.config = dict(FARM_DEFAULTS, steal=True)
+        neighbor = self.data["neighbor"]
+        neighbor["plots"][0].update(slot=8, seasonId="season-z")
+        submitted = []
+
+        def request(method, endpoint, query=None, body=None):
+            """输入 method、endpoint、query、body 为方法、路径、查询和请求，均无单位。返回状态码和模拟农场数据。"""
+            if method == "POST":
+                fields = json.loads(body)
+                submitted.append(fields)
+                return 200, result or dict(succeeded=True, quantity=2, message="采摘完成")
+            if endpoint.endswith("/neighbors"):
+                return 200, dict(page=1, total=1, items=[dict(userId="neighbor", matureCount=1)])
+            self.assertEqual(query, {"ownerId": "neighbor"})
+            return 200, neighbor
+
+        self.api.request.side_effect = request
+        return submitted
+
+    def test_steal_same_payload(self):
+        """同一地块的手动与自动请求须包含完全相同的季次、地块、农场主及拦截率。无输入，无返回值。"""
+        posts = self.visits()
+        intent = dict(action="Steal", owner="neighbor", slots=[8])
+        job = dict(section="neighbors", intent=intent, preview=action_preview(self.data, intent))
+        self.assertFalse(self.farm.manual_batch([job])["failure"])
+        now = farm_time(self.data["snapshot"]["serverUtc"])
+        self.farm.state["neighbors"] = {"neighbor": now + 260}
+        self.farm.run()
+        self.assertEqual(len(posts), 2)
+        self.assertNotEqual(posts[0].pop("operationId"), posts[1].pop("operationId"))
+        self.assertEqual(posts[0], posts[1])
+        self.assertEqual(posts[0]["slots"], [8])
+        self.assertEqual(posts[0]["itemId"], "season-z")
+        self.assertEqual(posts[0]["targetUserId"], "neighbor")
+        self.assertIn("采摘 1 块", self.farm.state["status"])
+
+    def test_steal_season_changed(self):
+        """确认与提交之间换季时，即使新一季也能采摘，仍须终止。无输入，无返回值。"""
+        posts = self.visits()
+        intent = dict(action="Steal", owner="neighbor", slots=[8])
+        job = dict(section="neighbors", intent=intent, preview=action_preview(self.data, intent))
+        self.data["neighbor"]["plots"][0]["seasonId"] = "new-season"
+        self.assertTrue(self.farm.manual_batch([job])["failure"])
+        self.assertEqual(posts, [])
+
+    def test_steal_protection(self):
+        """成熟地块处于保护期时等待准确到期时间，保护解除后才能提交。无输入，无返回值。"""
+        posts = self.visits()
+        neighbor = self.data["neighbor"]
+        plot = neighbor["plots"][0]
+        plot.update(protectedUntilUtc="2026-12-12T07:45:19Z", canSteal=False, stealBlockedReason="保护中")
+        self.farm.run()
+        self.assertFalse(posts)
+        self.assertIn("保护中", self.farm.state["status"])
+        self.assertAlmostEqual(
+            self.farm.state["nextRun"] + self.farm.clock_offset,
+            farm_time(plot["protectedUntilUtc"]),
+            delta=0.5,
+        )
+        neighbor["serverUtc"] = "2026-12-12T07:45:20Z"
+        plot.update(canSteal=True, stealBlockedReason=None)
+        self.farm.clock_offset += 20
+        self.farm.run()
+        self.assertEqual(len(posts), 1)
+
+    def test_steal_limits(self):
+        """重复采摘、失效地块、每日次数、价值上限和冷却均不可触发写请求。无输入，无返回值。"""
+        posts = self.visits()
+        neighbor = self.data["neighbor"]
+        p = neighbor["plots"][0]
+        for fields in (
+            dict(attempted=True),
+            dict(seasonId=None),
+            dict(stealableQuantity=0),
+            dict(matureUtc="2026-12-12T10:00:00Z"),
+            dict(canSteal=False),
+        ):
+            neighbor["plots"][0] = dict(p, **fields)
+            self.farm.reset_visits()
+            self.farm.neighbor_harvest()
+        neighbor["plots"][0] = p
+        for key, amount in (("dailyTheftAttempts", 10), ("dailyTheftValue", 200), ("level", 1)):
+            with patch.dict(self.farm.snapshot, {key: amount}):
+                self.farm.reset_visits()
+                self.farm.neighbor_harvest()
+        self.farm.state["stealCooldown"] = farm_time(neighbor["serverUtc"]) + 100
+        self.farm.neighbor_harvest()
+        self.assertFalse(posts)
+
+    def test_caught_stops_other_plots(self):
+        """看门狗拦截后立即停止并保存冷却时间（分钟转秒）。无输入，无返回值。"""
+        posts = self.visits(dict(succeeded=False, caught=True, balance=0, message="被拦截"))
+
+        def refresh_balance():
+            """无输入。只有重新读取的自家余额才代表实际扣费，单位为果果。无返回值。"""
+            self.assertEqual(self.farm.snapshot["balance"], 1280)
+            self.farm.snapshot["balance"] = 1275
+
+        self.farm.refresh = Mock(side_effect=refresh_balance)
+        n = self.data["neighbor"]
+        n["plots"][1] = dict(n["plots"][0], slot=2, seasonId="other-season")
+        self.farm.run()
+        self.assertEqual(len(posts), 1)
+        self.assertAlmostEqual(self.farm.state["stealCooldown"], farm_time(n["serverUtc"]) + 600, delta=1)
+        self.assertEqual(self.farm.snapshot["balance"], 1275)
+        self.farm.run()
+        self.assertEqual(len(posts), 1)
+
+    def test_auto_accept_multiple_and_share_stock(self):
+        """首单缺料时继续接单，所有在途委托只抵扣一次共享库存和已种作物。无输入，无返回值。"""
+        board = self.data["board"]
+        for o in board["items"]:
+            o.update(status="Available", acceptedUtc=None, canDeliver=False)
+            o["items"][0].update(owned=5, quantity=15)
+        self.farm.read = Mock(return_value=board)
+        self.farm.inventory = Mock(return_value=([], {}))
+        accepted = []
+
+        def accept(action, **fields):
+            """输入 action 为指令名、fields 为订单参数，无单位。输出模拟接单结果。"""
+            self.assertEqual(action, "AcceptOrder")
+            o = next(i for i in board["items"] if i["id"] == fields["itemId"])
+            o.update(status="Accepted", acceptedUtc="2026-12-12T07:46:00Z")
+            accepted.append(o["id"])
+            return {"succeeded": True}
+
+        self.farm.send = Mock(side_effect=accept)
+        needs = self.farm.order_needs()
+        self.assertEqual(accepted, ["order", "other"])
+        self.assertEqual(needs[0][1], 30 - 5 - 16)
+        self.farm.inventory.assert_called_once()
+
+    def test_existing_order_no_longer_blocks_other(self):
+        """保留第一张未完成订单，并自动接受及交付另一张库存足够的订单。无输入，无返回值。"""
+        board = self.data["board"]
+        first, second = board["items"]
+        first["canDeliver"] = False
+        self.farm.read = Mock(return_value=board)
+        self.farm.refresh = Mock()
+
+        def submit(action, **fields):
+            """输入 action 为动作、fields 为订单参数，无单位。返回本次模拟回执。"""
+            self.assertEqual(fields["itemId"], second["id"])
+            if action == "AcceptOrder":
+                second.update(status="Accepted", acceptedUtc="2026-12-12T07:47:00Z")
+            else:
+                second.update(status="Completed", completedUtc="2026-12-12T07:48:00Z")
+            return {"succeeded": True}
+
+        self.farm.send = Mock(side_effect=submit)
+        self.farm.order_needs()
+        self.assertEqual([c.args[0] for c in self.farm.send.call_args_list], ["AcceptOrder", "DeliverOrder"])
+        self.assertIsNone(first["completedUtc"])
+
+    def test_no_duplicate_when_stale_board(self):
+        """收到旧订单板或明确拒绝时不反复提交相同动作，也不阻断其他订单。无输入，无返回值。"""
+        board = self.data["board"]
+        self.farm.read = Mock(return_value=board)
+        self.farm.send = Mock(side_effect=[dict(succeeded=False), dict(succeeded=True)])
+        self.farm.order_needs()
+        self.assertEqual([c.kwargs["itemId"] for c in self.farm.send.call_args_list], ["order", "other"])
+
+    def test_plant_then_buy_and_feed(self):
+        """优先播种已有批次，补买缺口后播种，看门狗守护有效时不重复喂。无输入，无返回值。"""
+        s = self.farm.snapshot
+        s["plots"] = [dict(s["plots"][4], slot=i) for i in (1, 2, 3)]
+        crop = s["rules"]["crops"][0]
+        self.farm.inventory = Mock(return_value=([dict(self.data["seeds"][0], quantity=1)], {}))
+        self.farm.send = Mock(return_value=dict(succeeded=True, seedBatchId="bought"))
+        self.farm.plant([(crop, 15)])
+        self.farm.auto_feed()
+        calls = self.farm.send.call_args_list
+        self.assertEqual([c.args[0] for c in calls], ["Plant", "BuySeeds", "Plant"])
+        self.assertEqual(calls[1].kwargs["quantity"], 1)
+        self.assertEqual(calls[2].kwargs["itemId"], "bought")
+        self.assertEqual(calls[2].kwargs["slots"], [2])
+        s["dogFedUntilUtc"] = None
+        self.farm.auto_feed()
+        self.assertEqual(calls[-1].args[0], "FeedDog")
+
+    def test_worker_wait_unlocked(self):
+        """秒级复查等待期间不持有互斥锁，用户切为暂停后任务不会提交。无输入，无返回值。"""
+        settings = {"active": "a", "accounts": {"a": {"nextRun": 123}}}
+
+        def pause(seconds):
+            """输入 seconds 为等待秒数。模拟用户在后台等待时暂停，无返回值。"""
+            self.assertEqual(seconds, 23)
+            settings["active"] = None
+
+        with (
+            patch("core.farm.load_farm_settings", return_value=settings),
+            patch("core.farm.epoch_now", return_value=100),
+            patch("core.farm.farm_lock", return_value=nullcontext()),
+            patch("core.farm.sleep", side_effect=pause) as sleep,
+            patch("core.farm.HolaApi") as api,
+        ):
+            run_farm_worker()
+            sleep.assert_called_once()
+            api.assert_not_called()
+
+    def test_harvest_sell_and_replant(self):
+        """整轮指定作物模式只卖本轮收获，并保留订单预留和旧库存，再用原有种子播种。无输入，无返回值。"""
+        farm = self.farm
+        farm.config = dict(FARM_DEFAULTS, mode="crop", crop="carrot")
+        s = self.data["snapshot"]
+        s["plots"] = s["plots"][:1]
+        owned = dict(self.data["produce"][0], quantity=12, reservedQuantity=11)
+        batch = self.data["seeds"][0]
+        posts = []
+
+        def request(method, endpoint, query=None, body=None):
+            """输入 method 为方法、endpoint 为路径、query 为查询、body 为指令文本。返回状态码和收成回执，数量单位个。"""
+            if method == "GET":
+                if endpoint.endswith("inventory"):
+                    return 200, dict(
+                        page=1,
+                        seeds=[batch],
+                        seedTotal=1,
+                        produceGroupTotal=1,
+                        produceGroups=[deepcopy(owned)],
+                    )
+                return 200, s
+            fields = json.loads(body)
+            posts.append(fields)
+            if fields["action"] == "Harvest":
+                s["plots"][0].update(crop=None, seasonId=None, matureUtc=None)
+                owned.update(quantity=20, reservedQuantity=14)
+                return 200, dict(succeeded=True, quantity=8)
+            if fields["action"] == "Sell":
+                owned["quantity"] -= fields["quantity"]
+            return 200, dict(succeeded=True)
+
+        self.api.request.side_effect = request
+        farm.run()
+        self.assertEqual([post["action"] for post in posts], ["Harvest", "Sell", "Plant"])
+        self.assertTrue(posts[1]["preserveOrderProduce"])
+        self.assertEqual(posts[1]["expectedSale"], dict(amount=12, quantity=6))
+        self.assertEqual(owned["quantity"], 14)
+        self.assertEqual(posts[2]["itemId"], batch["id"])
+        self.assertEqual(farm.state["sales"]["2:carrot"]["quantity"], 2)
+
+    def test_resume_and_check_now(self):
+        """恢复时重建任务并刷新旧巡查缓存，立即检查必须访问尚未到旧检查时刻的邻居。无输入，无返回值。"""
+        farm = self.farm
+        farm.state.update(config=dict(FARM_DEFAULTS, steal=True), scanAt=1e11, neighbors={"neighbor": 1e11})
+        s = self.data["snapshot"]
+        with (
+            patch("core.farm.farm_lock", return_value=nullcontext()),
+            patch("core.farm.origin_setting", return_value=self.api.origin),
+            patch("core.farm.load_farm_settings", return_value=farm.settings),
+            patch("core.farm.save_farm_settings"),
+            patch("core.farm.WindowsScheduler") as scheduler,
+            patch("core.farm.HolaApi", return_value=self.api),
+        ):
+            view = operate_farm("farm-resume", account=farm.account)
+            self.assertTrue(view["active"])
+            scheduler.return_value.register_farm.assert_called_once()
+            self.assertEqual(farm.state["scanAt"], 0)
+            farm.state.update(scanAt=1e11, neighbors={"neighbor": 1e11})
+            self.api.request.side_effect = [
+                (200, s),
+                (200, dict(items=[], total=0, page=1)),
+                (200, self.data["neighbor"]),
+                (200, dict(succeeded=True, quantity=1)),
+                (200, self.data["neighbor"]),
+            ]
+            view = operate_farm("farm-once", account=farm.account)
+            self.assertIn("采摘 1 块", view["status"])
+            self.assertGreater(view["nextRun"], view["lastRun"])
+
+    def test_wrong_account_worker(self):
+        """站点一致但用户已换号，后台任务只能读取快照，不能提交。无输入，无返回值。"""
+        settings = {
+            "active": "old",
+            "accounts": {"old": {"origin": self.api.origin, "config": dict(FARM_DEFAULTS, steal=True)}},
+        }
+        self.api.request.reset_mock()
+        with (
+            patch("core.farm.farm_lock", return_value=nullcontext()),
+            patch("core.farm.origin_setting", return_value=self.api.origin),
+            patch("core.farm.load_farm_settings", return_value=settings),
+            patch("core.farm.save_farm_settings"),
+            patch("core.farm.HolaApi", return_value=self.api),
+        ):
+            operate_farm("_farm-run")
+        self.assertIn("账号已切换", settings["accounts"]["old"]["status"])
+        self.assertEqual(self.api.request.call_count, 1)
+        self.assertEqual(self.api.request.call_args.args[0], "GET")
+
+    def test_rate_limit_stops_actions(self):
+        """服务器限流应停止其他动作并推迟复查，无输入，无返回值。"""
+        self.farm.config = dict(FARM_DEFAULTS, mode="orders", feed=True, steal=True)
+        self.api.request.return_value = 429, {"error": "稍后再试"}
+        self.api.reason.return_value = "稍后再试"
+        self.api.request.reset_mock()
+        self.farm.run()
+        self.api.request.assert_called_once()
+        self.assertGreaterEqual(self.farm.state["nextRun"] - self.farm.state["lastRun"], 300)
+        self.assertTrue(self.farm.state["pending"])
+
+    def test_eligible_second_plot_after_first(self):
+        """同一农场有多块可摘时，每次提交一块并重新读取，尝试额度耗尽后停止。无输入，无返回值。"""
+        posts = self.visits()
+        n = self.data["neighbor"]
+        n["plots"][1] = dict(n["plots"][0], slot=2, seasonId="second")
+        n["plots"][2] = dict(n["plots"][0], slot=3, seasonId="third")
+        self.farm.snapshot["dailyTheftAttempts"] = 8
+        self.farm.run()
+        self.assertEqual([p["itemId"] for p in posts], ["season-z", "second"])
+        self.assertEqual([p["slots"] for p in posts], [[8], [2]])

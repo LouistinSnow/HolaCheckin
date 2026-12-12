@@ -1,48 +1,50 @@
-# Hola
+# HolaCheckin 1.2.1
 
-面向 Hola OpenAPI 的 Windows 桌面应用。可以为选定日期安排早晚签到，按时间段随机抽取时刻，批量补签、核对原单，查看果果余额与收支流水，并管理果果农场。
+Windows 桌面应用，支持即时和定时签到、历史补签、果果账户、手动农场与自动托管。日期和时间统一使用北京时间（UTC+8）。
 
-## 打开和配置
+## 使用
 
-1. 使用构建好的 `HolaCheckin.exe` 时直接双击。使用源码时，安装带 Tkinter 的 Python 3.11 或更新版本，然后双击 `HolaCheckin.pyw`。
-2. 点击 **设置站点**，填写你的 Hola 服务基址。HTTP 和 HTTPS 均可使用。HTTP 请求会明文传输令牌。
-3. 点击 **设置令牌**。签到和补签需要令牌的 `checkin` 权限及已绑定的签到账号。余额、收支和每日耕种需要 `fruit` 权限。农场操作需要 `farm` 模块读写权限。
+解压 GitHub 正式版附件 `HolaCheckin-Windows.zip`，把 `HolaCheckin.exe` 放到长期可写的位置。从旧版本手动升级时请先关闭旧窗口，旧版后台任务依赖原路径，需用新版替换原路径的程序。切勿同时运行两份不同位置的旧版与新版托管任务。
 
-所有签到和账单日期按北京时间（UTC+8）显示。定时签到使用 Windows 任务计划程序。执行时保持 Windows 用户登录、电脑开机并联网。补签在你确认金额后提交。
+在「设置」里依次设置站点、令牌。建议使用 HTTPS。普通签到需要 checkin 读写权限及已绑定账号。钱包需要 fruit 权限，农场需要 farm 读写权限。账户数据按站点及账号区分。版本升级不会主动删除旧版使用的 Windows 用户环境变量。
 
-应用启动时会自动查询果果余额，并对照 GitHub 正式发布标签检查更新。窗口中站点下方的仓库地址和版本状态可打开对应页面。[GitHub 仓库](https://github.com/LouistinSnow/HolaCheckin)
+- 在「定时签到」点击「立即打卡」可查看报价，确认后按服务器当前时间提交。也可创建多日早晚草稿再勾选启用。
+- 「历史补签」显示多项费用和打包费，结果待核对时使用原请求。
+- 在「果果农场」可查看地块、订单、仓库、种子商店、邻居和操作记录。「暂停全部」保留托管选项，暂停后台执行，随后可手动操作。
+- 「果果账户」提供每日耕种、收支方向筛选、流水分页查看。
 
-应用内的 **使用说明** 介绍日历选择、勾选启用、整单补签及原单核对。[使用说明](HolaCheckin-使用说明.txt)
+1.2.1 修复了四个时间选择器、邻居采摘的种植季定位和多订单托管。农场页的「恢复托管」将重新注册当前程序的 Windows 后台任务，保留已暂停状态直至用户确认。点击农场标题旁的状态查看最近巡查结果。GitHub 更新 API 不可用时会通过正式发布页面核对版本，缺少官方摘要时暂停下载。
 
-## 果果农场
+详见 [使用说明](HolaCheckin-使用说明.txt)。定时任务需要当前 Windows 用户保持登录、电脑开机并联网。
 
-先在 Hola 网页开通农场，再在桌面应用中打开 **果果农场** 并点击 **刷新农场**。选择 **订单交付** 或 **指定作物**，按需启用自动喂狗和邻居采摘，再保存设置。选择地块后可手动开垦或升级。后台每分钟检查是否到期，电脑开机、联网且当前 Windows 用户登录时可以关闭应用窗口。
+## 源码和验证
 
-点击 **查询邻居**，按名称搜索或翻页。选中邻居后点击 **查看地块**，可查看作物、成熟时间、保护结束时间和可采数量。
-
-## Agent 和命令行
-
-在 Windows 上用 Python 执行源码，查看可用命令。
+使用带 Tkinter 的 Python 3.11 或 3.12。在项目根目录运行下列命令。源码运行时，计划库在脚本目录。EXE 的计划库位于 `%LOCALAPPDATA%\HolaCheckin`。两者相互独立。
 
 ```powershell
-py -3.11 hola_checkin.py --help
+python -m pip install -r requirements.txt
+python -B -m unittest discover -s tests
+python -B hola_checkin.py --help
+python -B hola_checkin.py
 ```
 
-`plan` 创建签到草稿，`enable-day` 启用指定日期，`list` 查询计划，`archive` 把已签到的排程移入历史排程。`makeup-preview` 和 `makeup-quote` 试算，`makeup-confirm` 按确认金额提交。`wallet` 查询余额，`statement` 查询流水，`cultivate` 提交今日耕种，`farm-status` 读取农场和自动设置。命令行沿用本机保存的站点和令牌。首次配置也可通过用户环境变量 `HOLA_API_URL` 和 `HOLA_API_TOKEN` 提供。
+也可双击 HolaCheckin.pyw。命令行保留 plan、edit、enable、enable-day、list、archive、cancel、redraw、makeup-preview、makeup-quote、makeup-confirm、retry、retry-makeup、wallet、statement、cultivate 和 farm-status。首次配置可同时设置 HOLA_API_URL 与 HOLA_API_TOKEN。图形界面按完整站点路径保存令牌。
 
-## 构建 Windows EXE
+## Windows 构建与发布
 
-上传此目录作为仓库根目录后，可在 GitHub 的 **Actions → Build Windows EXE → Run workflow** 手动构建。在这次运行的 **Artifacts** 下载 `HolaCheckin-Windows`。解压后双击 `HolaCheckin.exe`。
-
-发布时，`hola_checkin.py` 中的 `APP_VERSION` 对应 GitHub 正式 Release 的 `vX.Y.Z` 标签。
-
-也可以在 Windows 本机运行以下命令。产物在 `dist\HolaCheckin.exe`。[PyInstaller 用法](https://pyinstaller.org/en/stable/usage.html)
+在已安装上述依赖的环境中运行以下命令。
 
 ```powershell
-py -3.11 -m pip install "PyInstaller==6.22.3"
-py -3.11 -m PyInstaller --noconfirm --clean --onefile --windowed --name HolaCheckin --icon "Hola.ico" --add-data "Hola.ico:." --add-data "HolaCheckin-使用说明.txt:." hola_checkin.py
+python -m pip install "PyInstaller==6.22.3"
+./build.ps1
 ```
 
-## 本地数据
+脚本先做离线测试，再生成 `dist/HolaCheckin.exe` 和 `dist/HolaCheckin-Windows.zip`，对 EXE 运行不访问账号的自检，并打印 ZIP 的 SHA-256。GitHub Actions 可手动构建，推送版本标签也会构建。工作流只上传构建产物。
 
-站点、令牌和界面偏好按 Windows 用户保存。源码版的计划数据库位于源码目录，独立 EXE 的计划数据库位于 `%LOCALAPPDATA%\HolaCheckin`。首次保存计划时创建数据库。发布目录的 Git 忽略规则涵盖本地数据库、接口导出、环境文件和打包输出。
+发布时保持 `core/settings.py` 中的 APP_VERSION 与正式标签 vX.Y.Z 相同，把 ZIP 直接作为同名 Release 附件上传。压缩包根目录仅需 HolaCheckin.exe。更新程序读取正式 Release 的 SHA-256 摘要，缺少校验信息则停止安装。建议启用 GitHub 不可变发布。更新会等待当前窗口操作结束，在原位置替换，启动失败时尝试恢复原版。源码版只提供版本提示。
+
+## 模块
+
+- core 负责配置、数据库迁移、网络会话、签到、农场、任务计划与更新。
+- ui 负责主界面、日期与时间选择、可视化地块、账户、更新提示。
+- tests 使用模拟账号、模拟回执和内存数据库，覆盖切站、打卡、补签、农场和更新包校验。
