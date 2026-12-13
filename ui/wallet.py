@@ -4,13 +4,12 @@ from datetime import date, datetime
 from functools import partial
 from time import monotonic
 
-import customtkinter as ctk
-
 from core.api import HolaApi, close_connection
 from core.settings import BEIJING, FRUIT_DIRECTIONS, CheckinError, beijing_now, statement_start_date
 from ui.account_card import AccountCard
 from ui.dialogs import CalendarDialog
 from ui.dpi import font, on_scale, px
+from ui.scenery import PageBanner
 from ui.theme import GREEN, INK, SUB, PAPER, label, row_hover
 
 
@@ -42,16 +41,14 @@ class WalletPage:
         self.profile_at = 0
         wallet = self.ttk.Frame(parent)
         wallet.pack(fill="x")
-        wallet.columnconfigure(0, weight=3, uniform="cards")
-        wallet.columnconfigure(1, weight=2, uniform="cards")
+        wallet.columnconfigure((0, 1), weight=1, uniform="cards")
         self.account_card = AccountCard(wallet, self.balance_text)
         self.account_card.grid(row=0, column=0, sticky="nsew")
-        box = ctk.CTkFrame(wallet, corner_radius=15, fg_color="#edf8f1", bg_color=PAPER)
+        box = PageBanner(wallet, "cultivation")
         box.grid(row=0, column=1, sticky="nsew", padx=(12, 0))
-        cultivation = self.tk.Frame(box, bg="#edf8f1")
-        cultivation.pack(anchor="w", expand=True, padx=px(20))
-        label(cultivation, "每日耕种", 18, INK, True, bg="#edf8f1").pack(anchor="w")
-        label(cultivation, textvariable=self.cultivation_text, size=14, color=GREEN, bg="#edf8f1").pack(
+        cultivation = box.content
+        label(cultivation, "每日耕种", 18, INK, True, bg=box.base).pack(anchor="w")
+        label(cultivation, textvariable=self.cultivation_text, size=14, color=GREEN, bg=box.base).pack(
             anchor="w", pady=(px(6), px(13)))
         actions = self.tk.Frame(cultivation, bg=cultivation.cget("bg"))
         actions.pack(anchor="w")

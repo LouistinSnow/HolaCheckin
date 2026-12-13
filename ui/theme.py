@@ -240,13 +240,16 @@ def row_hover(tree):
 class Navigation:
     """顶部导航与标签页，页面切换保留输入状态。"""
 
-    def __init__(self, header, body, items, on_change):
-        """header、body 为容器，items 为 N 项标题，on_change 为切页回调。均无单位，无返回值。"""
+    def __init__(self, header, body, items, on_change, *, pinned=None):
+        """pinned 按页号指定独立的顶栏容器，保持页面索引和选中状态统一。"""
         self.pages, self.buttons = [], []
         self.current, self.on_change = None, on_change
+        self.features = []
+        self.compact = False
+        pinned = pinned or {}
         for i, text in enumerate(items):
-            group = tk.Frame(header, bg=PAPER)
-            group.pack(side="left", fill="y", padx=8)
+            group = tk.Frame(pinned.get(i, header), bg=PAPER)
+            group.pack(side="left", fill="y", padx=6)
             button = tk.Button(
                 group,
                 text=text,
@@ -267,8 +270,21 @@ class Navigation:
             line.pack(side="bottom", fill="x")
             button.pack(fill="y", expand=True)
             self.buttons.append((button, line))
+            if i not in pinned:
+                self.features.append(button)
             self.pages.append(tk.Frame(body, bg=BG))
+        header.bind("<Configure>", self.fit_features, add="+")
         self.select(0)
+
+    def fit_features(self, event):
+        """余额占用较多空间时，缩小左侧页签间距，保持账户入口紧邻余额。"""
+        compact = event.width < px(100 * len(self.features))
+        if compact == self.compact:
+            return
+        self.compact = compact
+        for button in self.features:
+            button.master.pack_configure(padx=2 if compact else 6)
+            button.configure(padx=2 if compact else 5)
 
     def select(self, index=None):
         """输入 index 为可选页号（从零起，无单位）。切页后返回当前控件路径字符串。"""

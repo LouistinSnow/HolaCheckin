@@ -1,7 +1,6 @@
 """农场托管和手动操作，共用账号锁、快照、请求编号与核对记录。"""
 
 from collections import Counter, defaultdict
-from contextlib import contextmanager
 from datetime import datetime
 from hashlib import sha256
 import json
@@ -19,7 +18,7 @@ from core.settings import (
     origin_setting,
 )
 from core.api import HolaApi, close_connection
-from core.scheduler import WindowsScheduler
+from core.scheduler import WindowsScheduler, task_lock
 from core.manual import action_preview, growing_yields, order_shortages, steal_fields, steal_reason
 
 
@@ -42,33 +41,8 @@ def save_farm_settings(settings):
         winreg.SetValueEx(key, "FarmState", 0, winreg.REG_SZ, json.dumps(settings, ensure_ascii=False))
 
 
-@contextmanager
 def farm_lock(wait_ms=0):
-    """串行处理当前 Windows 用户的农场操作。wait_ms 为等待上限（毫秒），成功时进入临界区，无返回值。"""
-    from ctypes import WinDLL, WinError, get_last_error
-    from ctypes import wintypes
-
-    system = WinDLL("kernel32", use_last_error=True)
-    system.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
-    system.CreateMutexW.restype = wintypes.HANDLE
-    system.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-    system.WaitForSingleObject.restype = wintypes.DWORD
-    system.ReleaseMutex.argtypes = system.CloseHandle.argtypes = (wintypes.HANDLE,)
-    handle = system.CreateMutexW(None, False, "Global\\" + FARM_TASK)
-    if not handle:
-        raise WinError(get_last_error())
-    try:
-        result = system.WaitForSingleObject(handle, wait_ms)
-        if result == 258:
-            raise CheckinError("农场正在处理上一轮操作，请稍后再试。")
-        if result not in (0, 128):  # 上一进程异常退出时，接管互斥锁并核对其请求。
-            raise WinError(get_last_error())
-        try:
-            yield
-        finally:
-            system.ReleaseMutex(handle)
-    finally:
-        system.CloseHandle(handle)
+    return task_lock(FARM_TASK, "农场", wait_ms)
 
 
 def farm_time(value):

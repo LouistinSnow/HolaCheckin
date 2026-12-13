@@ -96,6 +96,9 @@ class PlotGrid(FarmGrid):
         """按视口重新绘制卡片。event 为可选窗口尺寸事件，无返回值。"""
         self.delete("all")
         width = self.winfo_width() / factor()
+        # 小窗口给插画留出空间后，仍尽量展示两行完整地块。点击与滚动沿用同一行高。
+        self.pitch = max(110, min(132, int(self.winfo_height() / (2 * factor()))))
+        spacing = self.pitch / 132
         self.cols = max(1, min(4, int(width // 275)))
         self.width = width / self.cols
         now = farm_time(self.snapshot["serverUtc"]) + monotonic() - self.received
@@ -109,12 +112,12 @@ class PlotGrid(FarmGrid):
                 x,
                 y,
                 right,
-                y + 122,
+                y + self.pitch - 10,
                 outline=GREEN if on else LINE,
                 width=px(2) if on else 1,
                 fill="#effaf4" if on else "#f9fcfa" if color == GREEN else "white",
             )
-            draw_bed(self, x + 54, y + 64, p, color == GREEN)
+            draw_bed(self, x + 54, y + 64 * spacing, p, color == GREEN)
             soil = f"  ·  土壤 {p['soilLevel']} 级" if p["unlocked"] else ""
             name = p["crop"]["name"] if p["crop"] else "空地" if p["unlocked"] else "未开垦"
             water = f"已浇水 {p['waterCount']}/{p['maxWaters']}" if p["crop"] else ""
@@ -128,8 +131,9 @@ class PlotGrid(FarmGrid):
             if p["crop"] and mature > start > 0:
                 progress = min(1, max(0, (now - start) / (mature - start)))
                 a, b = x + 16, right - 16
-                self.create_rectangle(a, y+110, b, y+114, fill="#e1eee6", outline="")
-                self.create_rectangle(a, y+110, a+(b-a)*progress, y+114, fill="#36a476", outline="")
+                bottom = y + self.pitch - 18
+                self.create_rectangle(a, bottom-4, b, bottom, fill="#e1eee6", outline="")
+                self.create_rectangle(a, bottom-4, a+(b-a)*progress, bottom, fill="#36a476", outline="")
             for text, dy, fg, size in (
                 (f"{slot:02d} 号地{soil}", 19, SUB, 12),
                 (name, 45, INK, 18),
@@ -138,14 +142,14 @@ class PlotGrid(FarmGrid):
             ):
                 self.create_text(
                     x + 108,
-                    y + dy,
+                    y + dy * spacing,
                     text=text,
                     fill=fg,
                     font=font(self, size, size == 18),
                     anchor="w",
                 )
             self.create_text(
-                right - 16, y + 18, text="✓" if on else "□", fill=GREEN if on else "#9aafa6", font=font(self, 17)
+                right - 16, y + 18 * spacing, text="✓" if on else "□", fill=GREEN if on else "#9aafa6", font=font(self, 17)
             )
         self.finish_grid(len(self.snapshot["plots"]))
 

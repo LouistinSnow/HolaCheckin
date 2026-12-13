@@ -78,6 +78,8 @@ class HolaApi:
 
     def reason(self, status, data):
         """提取界面提示。status 为 HTTP 状态码，data 为响应对象，返回标量提示字符串。"""
+        if status == 308:
+            return "Hola 返回 HTTP 308。请在「设置站点」中核对网页使用的 HTTPS 基址及端口，切站后需重新设置令牌。"
         detail = (data or {}).get("error") or (data or {}).get("detail") or (data or {}).get("message")
         if isinstance(detail, str):
             return detail.replace(self.token, "[令牌]")

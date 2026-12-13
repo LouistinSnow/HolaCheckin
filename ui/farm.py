@@ -12,7 +12,8 @@ from core.settings import BEIJING, FARM_MODES, CheckinError
 from ui.plots import PlotGrid, SeedGrid, status
 from ui.dpi import font, px
 from ui.notices import NoticeBar, show_details
-from ui.theme import Action, label, panel, table, toggle_switch, GREEN, SUB, PAPER, GOLD, INK, BG
+from ui.scenery import PageBanner
+from ui.theme import Action, label, panel, table, toggle_switch, GREEN, SUB, PAPER, INK, MINT
 
 SECTIONS = {
     "plots": "我的农场",
@@ -49,10 +50,14 @@ class FarmPanel:
         self.heading = tk.StringVar(self.root)
         self.summary = tk.StringVar(self.root)
         self.tip = tk.StringVar(self.root)
-        self.toolbar = tk.Frame(parent, bg=BG)
-        self.toolbar.pack(fill="x", pady=(0, 10))
-        label(self.toolbar, textvariable=self.heading, size=23, bold=True, bg=BG).pack(side="left")
-        self.badge = label(self.toolbar, "未加载", 13, SUB, bg=BG)
+        banner = PageBanner(parent, "farm")
+        banner.pack(fill="x", pady=(0, 10))
+        head = tk.Frame(banner.content, bg=banner.base)
+        head.pack(anchor="w")
+        self.toolbar = tk.Frame(banner.content, bg=banner.base)
+        self.toolbar.pack(anchor="w", pady=(px(9), 0))
+        label(head, textvariable=self.heading, size=24, bold=True, color=PAPER, bg=banner.base).pack(side="left")
+        self.badge = label(head, "未加载", 13, MINT, bg=banner.base)
         self.badge.pack(side="left", padx=12)
         self.badge.configure(cursor="hand2")
         self.badge.bind("<Button-1>", self.show_run_status)
@@ -89,7 +94,7 @@ class FarmPanel:
         self.heading.set("果果农场")
         self.summary.set("")
         self.tip.set("")
-        self.badge.configure(text="尚未加载", fg=SUB)
+        self.badge.configure(text="尚未加载", fg=MINT)
         self.reset()
         label(self.content, "查看地块、订单与库存", 19, INK, True).pack(pady=(75, 12))
         self.button("刷新农场", self.refresh, True, self.content, side="top")
@@ -102,13 +107,15 @@ class FarmPanel:
         self.buttons.clear()
         for frame in (self.toolbar, self.nav, self.actions, self.content, self.bottom):
             for widget in frame.winfo_children():
-                if frame != self.toolbar or isinstance(widget, Action):
-                    widget.destroy()
+                widget.destroy()
         self.tree, self.records, self.grid = None, {}, None
 
     def button(self, text, action, primary=False, parent=None, side="left", enabled=True):
         """输入 text 为标题、action 为回调、primary 为强调标志、parent 为容器、side 为方向、enabled 为可用标志。输出按钮。"""
         b = self.app.button(parent or self.actions, text, action, primary)
+        if parent is self.toolbar:
+            b.configure(border_width=0, fg_color=MINT if primary else "#30654e",
+                        text_color=GREEN if primary else PAPER, hover_color="#b4edcc" if primary else "#387960")
         b.pack(side=side, padx=3)
         b.allowed = enabled
         if not enabled:
@@ -167,7 +174,7 @@ class FarmPanel:
             self.refresh()
             return True
         if active and self.data["nextRun"] and epoch_now() > self.data["nextRun"] + 90:
-            self.badge.configure(text="● 托管延迟 · 查看详情", fg=GOLD)
+            self.badge.configure(text="● 托管延迟 · 查看详情", fg="#ffe19c")
         return False
 
     def show_run_status(self, event=None):
@@ -244,7 +251,7 @@ class FarmPanel:
         badge = (
             "● 自动托管中 · 详情" if d["active"] else ("● 托管已暂停 · 手动操作" if farm_enabled(d["config"]) else "● 手动操作")
         )
-        self.badge.configure(text=badge, fg=GREEN if d["active"] else GOLD)
+        self.badge.configure(text=badge, fg="#adf7c8" if d["active"] else "#ffe19c")
         self.button("刷新", self.refresh, parent=self.toolbar, side="right")
         if not s["opened"]:
             self.summary.set("请先在 Hola 网页开通果果农场。")

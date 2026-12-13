@@ -2,11 +2,12 @@
 
 from contextlib import closing
 
-from core.settings import DB_PATH, CheckinError, FARM_COMMANDS, FRUIT_COMMANDS, origin_setting
+from core.settings import DB_PATH, CheckinError, FARM_COMMANDS, FISHING_COMMANDS, FRUIT_COMMANDS, origin_setting
 from core.api import HolaApi, close_connection
 from core.storage import open_db
 from core.checkin import Checkin
 from core.farm import operate_farm, run_farm_worker
+from core.fishing import operate_fishing
 
 
 def operate(command, on_update=None, **inputs):
@@ -26,6 +27,8 @@ def dispatch(command, on_update=None, **inputs):
         return run_farm_worker()
     if command in FARM_COMMANDS:
         return operate_farm(command, **inputs)
+    if command in FISHING_COMMANDS or command == "_fishing-run":
+        return operate_fishing(command, on_update=on_update, **inputs)
     if command in FRUIT_COMMANDS:
         origin = inputs.pop("origin", None) or origin_setting()
         api = HolaApi(origin, module="fruit")

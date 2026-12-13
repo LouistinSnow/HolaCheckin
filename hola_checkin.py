@@ -81,6 +81,7 @@ def cli_parser():
     statement.add_argument("--after", metavar="游标")
     cultivate = commands.add_parser("cultivate", help="提交当前账号的今日耕种")
     commands.add_parser("farm-status", help="读取果果农场状态和自动设置")
+    commands.add_parser("fishing-status", help="只读查询果果渔场和托管状态")
     for operation in (enable, enable_day, preview, wallet, statement, cultivate):
         operation.add_argument("--allow-http", action="store_true", help=argparse.SUPPRESS)
     return parser
@@ -128,6 +129,7 @@ def main(argv=None):
         import tkinter as tk
         from contextlib import closing
         from ui.theme import setup, logo, Action
+        from ui.scenery import SCENES, Scene
         from core.releases import github_tls_context
         from core.settings import GUIDE_PATH, ICON_PATH
 
@@ -139,14 +141,18 @@ def main(argv=None):
         setup(root)
         logo(root).pack()
         Action(root, "立即打卡", root.quit).pack()
+        for kind in SCENES:
+            scene = Scene(root, kind, 150)
+            scene.backdrop(600, 150)
+            scene.destroy()
         root.update_idletasks()
         root.destroy()
         return 0 if GUIDE_PATH.is_file() and ICON_PATH.is_file() else 2
-    worker = argv[0] in {"_run", "_farm-run"}
+    worker = argv[0] in {"_run", "_farm-run", "_fishing-run"}
     try:
         if worker:
-            if argv[0] == "_farm-run":
-                operate("_farm-run")
+            if argv[0] in {"_farm-run", "_fishing-run"}:
+                operate(argv[0])
             else:
                 operate("_run", plan_id=argv[1], revision=int(argv[2]))
             return 0

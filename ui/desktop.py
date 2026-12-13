@@ -24,6 +24,7 @@ from core.settings import (
     SLOT_NAME,
     STATUS,
     FARM_COMMANDS,
+    FISHING_COMMANDS,
     FRUIT_COMMANDS,
     CheckinError,
     beijing_now,
@@ -45,6 +46,8 @@ from ui.dialogs import CalendarDialog, TimeWindowDialog
 from ui.dpi import font, on_scale, px, resize_window
 from ui.notices import NoticeBar, show_details
 from ui.farm import FarmPanel
+from ui.fishing import FishingPanel
+from ui.scenery import PageBanner
 from ui.wallet import WalletPage
 from ui.theme import (
     setup,
@@ -143,13 +146,21 @@ class Desktop(WalletPage):
         header.pack(fill="x")
         header.pack_propagate(False)
         logo(header).pack(side="left")
-        label(header, "Hola", 24, GREEN, True).pack(side="left", padx=(6, 24))
+        label(header, "Hola", 24, GREEN, True).pack(side="left", padx=(6, 16))
         self.button(header, "帮助", self.open_help).pack(side="right")
         self.button(header, "设置", self.settings_menu).pack(side="right", padx=8)
-        balance = ctk.CTkLabel(header, textvariable=self.balance_text, text="", height=32,
-                               fg_color=MINT, bg_color=PAPER, corner_radius=16, padx=12,
-                               font=(FONT, 15, "bold"), text_color=GREEN)
-        balance.pack(side="right", padx=(5, 10))
+        account = tk.Frame(header, bg=PAPER)
+        account.pack(side="right", fill="y", padx=(0, 10))
+        divider = tk.Frame(account, bg=LINE, width=1)
+        on_scale(divider, lambda: divider.configure(height=px(22)))
+        divider.pack(side="left", padx=(0, 5))
+        self.balance_badge = ctk.CTkLabel(account, textvariable=self.balance_text, text="", height=32,
+                                         fg_color=MINT, bg_color=PAPER, corner_radius=16, padx=12,
+                                         font=(FONT, 15, "bold"), text_color=GREEN)
+        self.balance_badge.pack(side="right", padx=(4, 0))
+        features = tk.Frame(header, bg=PAPER)
+        features.pack(side="left", fill="both", expand=True)
+        features.pack_propagate(False)
         tk.Frame(root, bg=LINE, height=1).pack(fill="x")
         banner = tk.Frame(root, bg=BG)
         banner.pack(fill="x")
@@ -168,9 +179,10 @@ class Desktop(WalletPage):
         body = tk.Frame(root, bg=BG)
         on_scale(body, lambda: body.configure(padx=px(18)))
         body.pack(fill="both", expand=True, pady=(12, 0))
-        self.tabs = Navigation(header, body, ["定时签到", "历史补签", "果果农场", "果果账户"], self.on_tab)
-        normal, makeup, farm, fruit = self.tabs.pages
-        self.tab_kinds = dict(zip(map(str, self.tabs.pages), ("normal", "makeup", "farm", "fruit")))
+        self.tabs = Navigation(features, body, ["定时签到", "历史补签", "果果农场", "果果账户", "果果渔场"],
+                               self.on_tab, pinned={3: account})
+        normal, makeup, farm, fruit, fishing = self.tabs.pages
+        self.tab_kinds = dict(zip(map(str, self.tabs.pages), ("normal", "makeup", "farm", "fruit", "fishing")))
         self.makeup_slots = {slot: tk.BooleanVar(root, True) for slot in SLOT_NAME}
         self.makeup_switches = {}
         self.trees, self.view_buttons, self.enable_btn = {}, {}, None
@@ -180,6 +192,7 @@ class Desktop(WalletPage):
         wallet.shell.pack(fill="both", expand=True)
         self.add_fruit_page(wallet)
         self.farm = FarmPanel(self, farm)
+        self.fishing = FishingPanel(self, fishing)
         self.updater = UpdatePanel(self, banner)
         self.version_btn.configure(textvariable=self.updater.status, command=self.updater.details)
         self.refresh()
@@ -211,6 +224,8 @@ class Desktop(WalletPage):
         self.notice.set("")
         if self.active_kind() == "farm" and not self.farm.data and self.origin and token_for(self.origin):
             self.farm.refresh()
+        elif self.active_kind() == "fishing":
+            self.fishing.open()
         elif self.active_kind() == "fruit":
             self.load_profile()
         elif self.active_kind() in self.trees:
@@ -219,14 +234,20 @@ class Desktop(WalletPage):
     def build_plan(self, parent, kind):
         """输入 parent 为单页容器、kind 为签到类型。创建表单及列表，无返回值。"""
         normal = kind == "normal"
-        top = tk.Frame(parent, bg=BG)
-        top.pack(fill="x", pady=(0, 11))
-        label(top, "定时签到" if normal else "历史补签", 23, INK, True, bg=BG).pack(side="left")
+        banner = PageBanner(parent, kind)
+        banner.pack(fill="x", pady=(0, 11))
+        top = tk.Frame(banner.content, bg=banner.base)
+        top.pack(anchor="w")
+        label(top, "定时签到" if normal else "历史补签", 26, PAPER, True, bg=banner.base).pack(side="left")
         if normal:
-            self.button(top, "立即打卡", self.check_now, True).pack(side="right")
-            label(top, textvariable=self.next_text, size=14, color=SUB, bg=BG).pack(side="right", padx=16)
+            now = self.button(top, "立即打卡", self.check_now, True)
+            now.configure(fg_color=MINT, text_color=GREEN, hover_color="#b2efd1")
+            now.pack(side="left", padx=(18, 0))
+            subtitle = label(banner.content, textvariable=self.next_text, color="#cef0e7", bg=banner.base)
         else:
-            label(top, "上月 1 日至昨天    ·    08:00:00 – 22:59:59", 13, SUB, bg=BG).pack(side="right")
+            subtitle = label(banner.content, "上月 1 日至昨天    ·    08:00:00 – 22:59:59",
+                             color="#dde5ff", bg=banner.base)
+        subtitle.pack(anchor="w", pady=(px(9), 0))
         form = panel(parent, 14)
         form.shell.pack(fill="x", pady=(0, 12))
         fields = {"dates": [], "date_text": tk.StringVar(self.root, "选择日期")}
@@ -703,7 +724,11 @@ class Desktop(WalletPage):
         self.local_stamp = 0
         for button in self.action_buttons:
             button.state(["disabled"])
-        if command not in ("list", "farm-view"):
+        if command in FISHING_COMMANDS:
+            self.fishing.update_buttons()
+        if command == "fishing-practice":
+            self.notice.set("免费练习中，正在按实际时间抛竿、等候咬钩和收线…")
+        elif command not in ("list", "farm-view", "fishing-view"):
             self.notice.set("处理中…")
         future = self.executor.submit(self.execute_and_list, command, inputs)
         self.root.after(75, self.finish, future, command)
@@ -713,10 +738,11 @@ class Desktop(WalletPage):
 
         返回 (操作结果, N 条计划)。
         """
-        if command not in FRUIT_COMMANDS and command not in FARM_COMMANDS:
+        standalone = command in FRUIT_COMMANDS or command in FARM_COMMANDS or command in FISHING_COMMANDS
+        if not standalone:
             inputs["history_limit"] = self.history_limit
         result = operate(command, on_update=self.updates.put if observe else None, **inputs)
-        if command in FRUIT_COMMANDS or command in FARM_COMMANDS:
+        if standalone:
             return result, None
         return result, result if command in {"list", "poll-makeup"} else operate(
             "list", history_limit=self.history_limit
@@ -724,13 +750,20 @@ class Desktop(WalletPage):
 
     def finish(self, future, command):
         """展示后台命令结果。future 为任务对象，command 为标量命令，无返回值。"""
-        latest = None
+        latest = fishing_text = None
         while True:
             try:
                 latest = self.updates.get_nowait()
+                if command in FISHING_COMMANDS and isinstance(latest, str):
+                    fishing_text = latest
             except Empty:
                 break
-        if latest is not None:
+        if latest is not None and command in FISHING_COMMANDS:
+            self.fishing.lake.set_meter(latest if isinstance(latest, dict) else None)
+            if fishing_text is not None:
+                self.notice.set(fishing_text)
+                self.fishing.tip.configure(text=fishing_text)
+        elif latest is not None:
             self.draw_rows(latest, None)
         if not future.done():
             self.root.after(75, self.finish, future, command)
@@ -741,8 +774,12 @@ class Desktop(WalletPage):
         self.update_fruit_buttons()
         self.update_makeup_slots()
         self.farm.update_buttons()
+        self.fishing.update_buttons()
         try:
             result, rows = future.result()
+            if command in FISHING_COMMANDS:
+                self.fishing.render(command, result)
+                return
             if command in FARM_COMMANDS:
                 self.farm.render(command, result)
                 return
@@ -750,6 +787,8 @@ class Desktop(WalletPage):
                 self.finish_fruit(command, result)
                 return
         except (CheckinError, ValueError, OSError, sqlite3.Error, KeyError, TypeError) as exc:
+            if command in FISHING_COMMANDS:
+                self.fishing.failed(command, str(exc))
             self.notice.set(str(exc))
             if len(str(exc)) > 220:
                 show_details(self.root, f"{APP_NAME} · 操作失败", str(exc))
@@ -832,6 +871,8 @@ class Desktop(WalletPage):
         self.update_fruit_buttons()
         if self.active_kind() == "farm" and self.farm.tick():
             return
+        if self.active_kind() == "fishing":
+            self.fishing.tick()
         if self.poll_future:
             if not self.poll_future.done():
                 return
@@ -1071,7 +1112,7 @@ class Desktop(WalletPage):
             return
         token = simpledialog.askstring(
             "设置令牌",
-            "输入 Hola 个人令牌。签到需要 checkin 权限，果果账户需要 fruit 权限，果果农场需要 farm 权限。",
+            "请输入 Hola 个人令牌。签到需要 checkin，果果账户需要 fruit，农场需要 farm，渔场托管需要 fishing 读写权限。",
             show="●",
             parent=self.root,
         )
@@ -1114,12 +1155,15 @@ class Desktop(WalletPage):
         """清空旧站点的可见缓存，再异步加载当前凭据。无输入，无返回值。"""
         self.clear_fruit_view()
         self.farm.clear()
+        self.fishing.clear()
         self.current_makeup = None
         self.draw_rows([], None)
         self.refresh()
         self.load_startup_wallet()
         if self.active_kind() == "fruit":
             self.load_profile()
+        elif self.active_kind() == "fishing":
+            self.fishing.open()
 
     def remember_cost(self, *_trace):
         """把用户最近输入的整数果果上限保存到本机。trace 为 Tk 变量事件。无返回值。"""

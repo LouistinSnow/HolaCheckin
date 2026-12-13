@@ -11,6 +11,7 @@ from core.checkin import Checkin
 from core.storage import open_db
 from core.settings import BEIJING
 from tests.test_farm import example
+from tests.test_fishing import example as fishing_example
 
 
 class DesktopTests(TestCase):
@@ -90,6 +91,204 @@ class DesktopTests(TestCase):
         self.assertEqual(app.balance_text.get(), "1,280 果果")
         farm.clear()
         self.assertIsNone(farm.data)
+
+    def test_account_stays_left_of_balance_with_long_amount(self):
+        from ui import dpi
+
+        app, root = self.app, self.root
+        root.attributes("-alpha", 0)
+        root.deiconify()
+        root.update()
+        account, underline = app.tabs.buttons[3]
+        balance = app.balance_badge
+        self.assertIs(account.master.master, balance.master)
+        self.assertEqual([item.cget("text") for item in app.tabs.features],
+                         ["定时签到", "历史补签", "果果农场", "果果渔场"])
+        for ratio, width, amount in ((1, 940, 123456789), (1.25, 940, 16255), (1.5, 1100, 9999)):
+            with patch.object(dpi, "window_scale", return_value=ratio):
+                dpi.set_scale(root, ratio)
+                root.geometry(f"{dpi.px(width)}x{dpi.px(640)}")
+                app.show_balance(amount)
+                account.invoke()
+                root.update_idletasks()
+                self.assertEqual(app.active_kind(), "fruit")
+                self.assertEqual(underline.cget("bg"), d.GREEN)
+                self.assertLessEqual(account.winfo_rootx()+account.winfo_width(), balance.winfo_rootx())
+                self.assertLess(balance.winfo_rootx()-account.winfo_rootx()-account.winfo_width(), dpi.px(20))
+                for button in app.tabs.features:
+                    self.assertEqual(button.winfo_width(), button.winfo_reqwidth())
+                    self.assertLess(button.winfo_rootx()+button.winfo_width(), account.winfo_rootx())
+                app.tabs.buttons[4][0].invoke()
+                self.assertEqual(app.active_kind(), "fishing")
+                self.assertEqual(underline.cget("bg"), d.PAPER)
+        self.assertFalse(self.errors)
+
+    def test_illustrations_and_farm_controls_survive_refresh(self):
+        from ui.scenery import PageBanner, SCENES
+
+        app = self.app
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        self.root.update()  # Windows 要先派发窗口映射事件，画布才能取得真实尺寸。
+        for i, key in enumerate(("normal", "makeup", "farm", "cultivation", "fishing")):
+            app.tabs.select(i)
+            self.root.update_idletasks()
+            if key == "cultivation":
+                scene = app.cultivate_button.master.master.master
+            elif key == "fishing":
+                scene = app.fishing.lake
+            else:
+                scene = next(child for child in app.tabs.pages[i].winfo_children() if isinstance(child, PageBanner))
+            self.assertEqual(scene.filename, SCENES[key][0])
+            self.assertEqual(scene.photo.width(), scene.winfo_width())
+            self.assertEqual(scene.photo.height(), scene.winfo_height())
+        app.tabs.select(2)
+        for _ in range(2):
+            app.farm.target = ("plots", 1, None)
+            app.farm.render("farm-view", example())
+            self.root.update_idletasks()
+            self.assertTrue(app.farm.badge.winfo_ismapped())
+            refresh = [b for b in app.farm.toolbar.winfo_children() if b.cget("text") == "刷新"]
+            self.assertEqual(len(refresh), 1)
+            refresh[0].invoke()
+            self.assertEqual(app.invoke.call_args.args[0], "farm-view")
+        self.assertFalse(self.errors)
+
+    def test_fishing_selection_and_start(self):
+        app, page = self.app, self.app.fishing
+        app.tabs.select(4)
+        self.assertEqual(app.active_kind(), "fishing")
+        self.assertEqual(page.primary.cget("text"), "设置站点")
+        page.render("fishing-view", fishing_example())
+        self.assertEqual(len(page.tree.get_children()), 5)
+        self.assertIn("鲜虾饵", page.bait.get())
+        self.assertFalse(page.sell.get())
+        self.assertEqual(page.budget.get(), "0")
+        self.assertEqual(page.spot.get(), "白鹭礁")
+        page.target.current(1)
+        page.change_target()
+        self.assertIn("甜玉米", page.bait.get())
+        page.practice.invoke()
+        self.assertEqual(app.invoke.call_args.args[0], "fishing-practice")
+        app.invoke.reset_mock()
+        page.sell_button.invoke()
+        app.dialog.askyesno.return_value = False
+        page.primary.invoke()
+        app.invoke.assert_not_called()
+        app.dialog.askyesno.return_value = True
+        page.primary.invoke()
+        self.assertEqual(app.invoke.call_args.args[0], "fishing-start")
+        self.assertEqual(app.invoke.call_args.kwargs["config"]["target"], "gold")
+        self.assertTrue(app.invoke.call_args.kwargs["config"]["sell"])
+        with patch("ui.fishing.fishing_status", return_value=dict(active=True, totals={}, status="已开启")):
+            page.render("fishing-start", {"status": "已开启"})
+        self.assertEqual(page.primary.cget("text"), "暂停托管")
+        self.assertEqual(page.data["totals"]["casts"], 0)
+        page.primary.invoke()
+        app.invoke.assert_called_with("fishing-pause", account="mock")
+        page.render("fishing-view", fishing_example("history", True))
+        self.assertIn("鱼脱钩", page.tree.item("2", "text"))
+        self.assertEqual(page.practice.cget("state"), "disabled")
+        self.assertFalse(self.errors)
+
+    def test_fishing_meter_appears_during_fight_and_clears(self):
+        app, page = self.app, self.app.fishing
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        app.tabs.select(4)
+        page.render("fishing-view", fishing_example())
+        self.root.update()
+
+        def labels():
+            return [page.lake.itemcget(i, "text") for i in page.lake.find_all() if page.lake.type(i) == "text"]
+
+        future = Mock()
+        future.done.return_value = False
+        app.updates.put("已咬钩，正在按预估张力收放鱼线。")
+        with patch.object(self.root, "after"):
+            for level, held, action in [(39, True, "收线"), (75, False, "松线卸力"), (90, False, "保持松线")]:
+                app.updates.put(dict(tension=level, held=held, surge=False))
+                app.finish(future, "fishing-practice")
+                self.assertIn(f"预估张力   {level}%", labels())
+                self.assertIn(action, labels())
+                self.assertIn("已咬钩", app.notice.get())
+            app.updates.put("免费练习完成")
+            app.finish(future, "fishing-practice")
+            self.assertTrue(any("耐心" in label for label in labels()))
+        self.assertFalse(self.errors)
+
+    def test_manual_bait_survives_target_change_and_refresh_and_can_return_to_auto(self):
+        app, page = self.app, self.app.fishing
+        app.tabs.select(4)
+        page.render("fishing-view", fishing_example())
+        self.assertIsNone(page.settings()["bait"])
+        self.assertIn("自动匹配", page.bait.get())
+        page.bait.current(page.bait_codes.index("corn"))
+        page.bait.event_generate("<<ComboboxSelected>>")
+        self.assertIn("性情不匹配", page.match.cget("text"))
+        page.practice.invoke()
+        self.assertEqual(app.invoke.call_args.kwargs["config"]["bait"], "corn")
+        page.target.current(1)
+        page.change_target()
+        page.spot.current(1)
+        page.change_spot()
+        page.render("fishing-view", fishing_example("history"))
+        self.assertEqual(page.spot.get(), "白鹭礁")
+        self.assertIn("手动", page.bait.get())
+        self.assertIn("性情匹配", page.match.cget("text"))
+        app.dialog.askyesno.return_value = True
+        page.primary.invoke()
+        self.assertEqual(app.invoke.call_args.kwargs["config"]["bait"], "corn")
+        self.assertIn("手动选饵", app.dialog.askyesno.call_args.args[1])
+        page.bait.current(0)
+        page.change_bait()
+        self.assertIsNone(page.settings()["bait"])
+        page.target.current(0)
+        page.change_target()
+        self.assertIn("鲜虾饵", page.bait.get())
+        self.assertFalse(self.errors)
+
+    def test_saved_bait_and_gift_depletion_disable_start_until_reselected(self):
+        app, page = self.app, self.app.fishing
+        app.tabs.select(4)
+        data = fishing_example(active=True)
+        h = data["snapshot"]
+        h["specialBait"] = dict(h["rules"]["baits"][0], name="星涟饵", code="star")
+        h["giftStock"]["star"] = 2
+        data["config"]["bait"] = "star"
+        page.render("fishing-view", data)
+        self.assertIn("星涟饵", page.bait.get())
+        self.assertTrue(page.bait.instate(["disabled"]))
+        page.render("fishing-view", dict(data, active=False))
+        h["giftStock"]["star"] = 0
+        page.render("fishing-view", dict(data, active=False))
+        self.assertIn("不可用", page.bait.get())
+        self.assertTrue(page.bait.instate(["readonly"]))
+        self.assertEqual(page.practice.cget("state"), "disabled")
+        self.assertEqual(page.primary.cget("state"), "disabled")
+        page.bait.current(0)
+        page.change_bait()
+        self.assertEqual(page.practice.cget("state"), "normal")
+        self.assertEqual(page.primary.cget("state"), "normal")
+        self.assertFalse(self.errors)
+
+    def test_fishing_discards_stale_view_and_pauses_offline(self):
+        app, page = self.app, self.app.fishing
+        with patch("ui.fishing.token_for", return_value="dummy"), patch.object(app, "read_async") as read:
+            app.origin = "https://hola.invalid"
+            app.tabs.select(4)
+            old = read.return_value
+            page.clear()
+            page.receive(old)
+            old.result.assert_not_called()
+            self.assertIsNone(page.data)
+            with patch("ui.fishing.current_account", return_value="mock"), patch(
+                "ui.fishing.fishing_status", return_value=dict(active=True)
+            ):
+                page.failed("fishing-view", "网络不可用")
+            page.primary.invoke()
+            app.invoke.assert_called_with("fishing-pause", account="mock")
+            self.assertFalse(self.errors)
 
     def test_cancel_edit(self):
         """编辑中的原计划被取消，界面应自动退出编辑。无输入，无返回值。"""

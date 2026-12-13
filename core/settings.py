@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 SCRIPT = Path(__file__).resolve().parents[1] / "hola_checkin.py"
 APP_NAME = "Hola"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.4.0"
 GITHUB_REPO = "LouistinSnow/HolaCheckin"
 GITHUB_URL = f"https://github.com/{GITHUB_REPO}"
 FROZEN = getattr(sys, "frozen", False)
@@ -49,12 +49,15 @@ FARM_COMMANDS = {
     "farm-resume",
 }
 FARM_RECHECK_SECONDS = 300
-FARM_TASK = (
-    "HolaCheckin-Farm-"
-    + sha256(
-        "\\".join(os.environ.get(name, "").casefold() for name in ("USERDOMAIN", "USERNAME")).encode("utf-8")
-    ).hexdigest()[:12]
-)
+_TASK_USER = sha256(
+    "\\".join(os.environ.get(name, "").casefold() for name in ("USERDOMAIN", "USERNAME")).encode("utf-8")
+).hexdigest()[:12]
+FARM_TASK = "HolaCheckin-Farm-" + _TASK_USER
+FISHING_TASK = "HolaCheckin-Fishing-" + _TASK_USER
+FISHING_COMMANDS = {
+    "fishing-status", "fishing-view", "fishing-start", "fishing-pause",
+    "fishing-practice", "fishing-reconcile",
+}
 STATUS = {
     "draft": "草稿",
     "scheduled": "已排程",

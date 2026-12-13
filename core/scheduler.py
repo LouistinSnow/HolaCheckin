@@ -1,6 +1,7 @@
-"""在当前 Windows 登录会话中注册一次性签到及农场后台任务。"""
+"""在当前 Windows 登录会话中注册一次性签到及农场、渔场后台任务。"""
 
 import base64
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,35 @@ import subprocess
 import sys
 from datetime import datetime
 
-from core.settings import CheckinError, SECOND, FARM_TASK, FROZEN, SCRIPT
+from core.settings import CheckinError, SECOND, FARM_TASK, FISHING_TASK, FROZEN, SCRIPT
+
+
+@contextmanager
+def task_lock(name, title, wait_ms=0):
+    """后台任务和桌面共用一个按用户与业务区分的 Windows 互斥锁。"""
+    from ctypes import WinDLL, WinError, get_last_error, wintypes
+
+    system = WinDLL("kernel32", use_last_error=True)
+    system.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+    system.CreateMutexW.restype = wintypes.HANDLE
+    system.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    system.WaitForSingleObject.restype = wintypes.DWORD
+    system.ReleaseMutex.argtypes = system.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = system.CreateMutexW(None, False, "Global\\" + name)
+    if not handle:
+        raise WinError(get_last_error())
+    try:
+        result = system.WaitForSingleObject(handle, wait_ms)
+        if result == 258:
+            raise CheckinError(f"{title}正在处理上一轮操作，请稍后再试。")
+        if result not in (0, 128):  # 上一进程异常退出后，接管互斥锁并核对请求。
+            raise WinError(get_last_error())
+        try:
+            yield
+        finally:
+            system.ReleaseMutex(handle)
+    finally:
+        system.CloseHandle(handle)
 
 
 def ps_literal(value):
@@ -128,7 +157,14 @@ if ($tasks.Count) { $tasks | Unregister-ScheduledTask -Confirm:$false }
 
     def register_farm(self):
         """登记本用户的农场后台任务。每分钟检查一次到期时间，无输入，无返回值。"""
-        action = self.task_action(["_farm-run"])
+        self.register_recurring(FARM_TASK, "_farm-run")
+
+    def register_fishing(self):
+        """渔场有独立的任务名，暂停钓鱼不影响种植。"""
+        self.register_recurring(FISHING_TASK, "_fishing-run")
+
+    def register_recurring(self, name, worker):
+        action = self.task_action([worker])
         self.run_ps(
             f"""
 {action}
@@ -137,6 +173,6 @@ $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -Ru
 $interval = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddSeconds(8)) -RepetitionInterval (New-TimeSpan -Minutes 1)
 $logon = New-ScheduledTaskTrigger -AtLogOn -User $user
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
-Register-ScheduledTask -TaskName {ps_literal(FARM_TASK)} -Trigger @($interval, $logon) -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+Register-ScheduledTask -TaskName {ps_literal(name)} -Trigger @($interval, $logon) -Action $action -Principal $principal -Settings $settings -Force | Out-Null
 """
         )
