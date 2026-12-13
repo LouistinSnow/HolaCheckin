@@ -116,11 +116,33 @@ class DesktopTests(TestCase):
                 self.assertLessEqual(account.winfo_rootx()+account.winfo_width(), balance.winfo_rootx())
                 self.assertLess(balance.winfo_rootx()-account.winfo_rootx()-account.winfo_width(), dpi.px(20))
                 for button in app.tabs.features:
-                    self.assertEqual(button.winfo_width(), button.winfo_reqwidth())
+                    self.assertEqual(button.winfo_width(), button.winfo_reqwidth(),
+                                     (ratio, width, root.winfo_geometry(), app.tabs.header.winfo_width(), button.cget("text")))
                     self.assertLess(button.winfo_rootx()+button.winfo_width(), account.winfo_rootx())
                 app.tabs.buttons[4][0].invoke()
                 self.assertEqual(app.active_kind(), "fishing")
                 self.assertEqual(underline.cget("bg"), d.PAPER)
+        self.assertFalse(self.errors)
+
+    def test_navigation_adapts_to_measured_tab_width_and_restores_names(self):
+        from ui.dpi import px
+        root = self.root
+        root.attributes("-alpha", 0)
+        root.deiconify()
+        host = tk.Frame(root)
+        host.pack_propagate(False)
+        names = ["定时签到", "历史补签", "果果农场", "果果渔场"]
+        tabs = d.Navigation(host, tk.Frame(root), names, lambda: None)
+        for width in (285, 240, 600):
+            host.place(x=0, y=0, width=px(width), height=px(56))
+            root.update()
+            for i in (0, 3):
+                tabs.select(i)
+                root.update_idletasks()
+                for button in tabs.features:
+                    self.assertTrue(button.winfo_ismapped())
+                    self.assertEqual(button.winfo_width(), button.winfo_reqwidth())
+        self.assertEqual([b.cget("text") for b in tabs.features], names)
         self.assertFalse(self.errors)
 
     def test_illustrations_and_farm_controls_survive_refresh(self):

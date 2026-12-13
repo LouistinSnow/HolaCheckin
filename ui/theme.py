@@ -244,8 +244,9 @@ class Navigation:
         """pinned 按页号指定独立的顶栏容器，保持页面索引和选中状态统一。"""
         self.pages, self.buttons = [], []
         self.current, self.on_change = None, on_change
+        self.header = header
         self.features = []
-        self.compact = False
+        self.feature_names = {}
         pinned = pinned or {}
         for i, text in enumerate(items):
             group = tk.Frame(pinned.get(i, header), bg=PAPER)
@@ -272,19 +273,30 @@ class Navigation:
             self.buttons.append((button, line))
             if i not in pinned:
                 self.features.append(button)
+                self.feature_names[button] = text
             self.pages.append(tk.Frame(body, bg=BG))
         header.bind("<Configure>", self.fit_features, add="+")
         self.select(0)
+        on_scale(header, self.fit_features)
 
-    def fit_features(self, event):
-        """余额占用较多空间时，缩小左侧页签间距，保持账户入口紧邻余额。"""
-        compact = event.width < px(100 * len(self.features))
-        if compact == self.compact:
+    def fit_features(self, event=None):
+        """根据 Tk 实际字体和控件宽度收紧间距，小屏仍不足时才用短名称。"""
+        width = self.header.winfo_width()
+        if width <= 1:
             return
-        self.compact = compact
+        selected = self.buttons[self.current][0]
+        for size, inside, outside, short in (
+            (16, 5, 6, False), (16, 2, 2, False), (15, 1, 1, False),
+            (14, 1, 1, False), (13, 0, 1, False),
+            (14, 2, 2, True), (12, 0, 0, True), (10, 0, 0, True),
+        ):
+            for button, name in self.feature_names.items():
+                button.configure(text=name[-2:] if short else name, padx=inside,
+                                 font=font(button, size, button is selected))
+            if sum(button.winfo_reqwidth() + 2 * outside for button in self.features) <= width:
+                break
         for button in self.features:
-            button.master.pack_configure(padx=2 if compact else 6)
-            button.configure(padx=2 if compact else 5)
+            button.master.pack_configure(padx=outside)
 
     def select(self, index=None):
         """输入 index 为可选页号（从零起，无单位）。切页后返回当前控件路径字符串。"""
@@ -299,6 +311,7 @@ class Navigation:
                     fg=GREEN if i == index else SUB, font=font(button, 16, i == index)
                 )
                 line.configure(bg=GREEN if i == index else PAPER)
+            self.fit_features()
             if old is not None:
                 self.on_change()
         return str(self.pages[self.current])
