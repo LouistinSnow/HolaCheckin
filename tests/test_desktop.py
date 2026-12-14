@@ -20,6 +20,8 @@ class DesktopTests(TestCase):
         for name, result in (
             ("load_time_windows", {}),
             ("load_cost_limit", 5),
+            ("get_option", "morning,evening"),
+            ("set_option", None),
             ("origin_setting", ""),
             ("token_for", ""),
             ("acknowledge_install", False),
@@ -239,6 +241,157 @@ class DesktopTests(TestCase):
             self.assertTrue(any("耐心" in label for label in labels()))
         self.assertFalse(self.errors)
 
+    def test_fishing_manual_sale_select_filter_and_confirm(self):
+        app, panel = self.app, self.app.fishing
+        app.tabs.select(4)
+        panel.render("fishing-view", fishing_example())
+        panel.tree.focus("0")
+        panel.click_catch(Mock(type=tk.EventType.KeyPress))
+        self.assertEqual(panel.checked_fish, {"catch0"})
+        self.assertIn("168", panel.sale_button.cget("text"))
+        panel.toggle_all()
+        self.assertEqual(panel.checked_fish, {"catch0", "catch2", "catch3"})
+        panel.toggle_all()
+        self.assertEqual(panel.sale_button.cget("state"), "disabled")
+        panel.inventory_filter.set("普通")
+        panel.refilter()
+        panel.toggle_all()
+        self.assertEqual(panel.checked_fish, {"catch2", "catch3"})
+        app.dialog.askyesno.return_value = False
+        panel.sale_button.invoke()
+        app.invoke.assert_not_called()
+        app.dialog.askyesno.return_value = True
+        panel.sale_button.invoke()
+        self.assertEqual(app.invoke.call_args.args[0], "fishing-sell")
+        self.assertEqual([c["id"] for c in app.invoke.call_args.kwargs["selected"]], ["catch2", "catch3"])
+        panel.render("fishing-view", fishing_example(active=True))
+        self.assertFalse(panel.checked_fish)
+        self.assertEqual(panel.all_button.cget("state"), "disabled")
+        self.assertFalse(self.errors)
+
+    def test_fishing_lock_buttons_follow_filtered_row_and_preserve_other_checks(self):
+        app, panel = self.app, self.app.fishing
+        app.tabs.select(4)
+        data = fishing_example()
+        data["page"].update(page=2, total=29)
+        panel.render("fishing-view", data)
+        panel.inventory_filter.set("普通")
+        panel.refilter()
+        panel.toggle_all()
+        self.assertEqual(set(panel.lock_buttons), {"2", "3", "4"})
+        self.assertEqual(panel.lock_buttons["4"].cget("text"), "解锁")
+        panel.lock_buttons["2"].invoke()
+        app.invoke.assert_called_once_with("fishing-lock", account="mock", page=2, catch_id="catch2", locked=True)
+        with patch.object(panel, "sync_status"), patch.object(panel, "refresh") as refresh:
+            panel.render("fishing-lock", dict(account="mock", catch_id="catch2", locked=True))
+            refresh.assert_called_once_with(page=2)
+            self.assertEqual(panel.checked_fish, {"catch3"})
+            self.assertEqual(panel.tree.set("2", "state"), "已锁定")
+            self.assertEqual(panel.lock_buttons["2"].cget("text"), "解锁")
+            self.assertEqual(data["page"]["sellableValue"], 258)
+            panel.lock_buttons["2"].invoke()
+            app.invoke.assert_called_with("fishing-lock", account="mock", page=2, catch_id="catch2", locked=False)
+            panel.render("fishing-lock", dict(account="mock", catch_id="catch2", locked=False))
+            self.assertEqual(panel.tree.set("2", "state"), "可出售")
+            self.assertEqual(panel.checked_fish, {"catch3"})
+            self.assertEqual(data["page"]["sellableValue"], 374)
+        panel.render("fishing-view", fishing_example(active=True))
+        self.assertTrue(all(b.instate(["disabled"]) for b in panel.lock_buttons.values()))
+        panel.render("fishing-view", fishing_example("history"))
+        self.assertFalse(panel.lock_buttons)
+        self.assertFalse(self.errors)
+
+    def test_fishing_lock_buttons_stay_in_visible_rows_on_resize_and_scroll(self):
+        from ui import dpi
+
+        root, panel = self.root, self.app.fishing
+        root.attributes("-alpha", 0)
+        root.deiconify()
+        self.app.tabs.select(4)
+        panel.render("fishing-view", fishing_example())
+        tree = panel.tree
+        for ratio, width in ((1, 1100), (1, 940), (1.5, 1100), (1.5, 940)):
+            with patch.object(dpi, "window_scale", return_value=ratio):
+                dpi.set_scale(root, ratio)
+                root.geometry(f"{dpi.px(width)}x{dpi.px(640)}")
+                for position in (0, 1):
+                    tree.yview_moveto(position)
+                    root.update()
+                    self.assertTrue(any(b.winfo_ismapped() for b in panel.lock_buttons.values()))
+                    for key, button in panel.lock_buttons.items():
+                        bounds = tree.bbox(key, "lock")
+                        visible = bool(bounds and bounds[1] + bounds[3] <= tree.winfo_height())
+                        self.assertEqual(bool(button.winfo_ismapped()), visible)
+                        if visible:
+                            x, y, w, h = bounds
+                            self.assertAlmostEqual(button.winfo_x() + button.winfo_width()/2, x + w/2, delta=1)
+                            self.assertAlmostEqual(button.winfo_y() + button.winfo_height()/2, y + h/2, delta=1)
+        self.assertFalse(self.errors)
+
+    def test_fishing_collection_and_spot_views(self):
+        panel = self.app.fishing
+        self.app.tabs.select(4)
+        panel.render("fishing-view", fishing_example("collection"))
+        self.assertIn("4 / 5", panel.hint.cget("text"))
+        panel.search.set("虹")
+        self.assertEqual(panel.tree.get_children(), ("0",))
+        with patch.object(tk.Toplevel, "grab_set"):
+            card = panel.show_species(panel.log_rows["0"])
+            card.destroy()
+        panel.place_filter.current(1)
+        panel.refilter()
+        self.assertFalse(panel.tree.get_children())
+        panel.search.set("")
+        panel.found_filter.current(2)
+        panel.refilter()
+        self.assertEqual(panel.tree.get_children(), ("2",))
+        data = fishing_example("spots")
+        data["page"] = {}
+        area = data["snapshot"]["regions"][0]
+        area.update(open=False, nextChangeUtc="2026-12-13T14:00:00Z")
+        area["region"].update(windows=[dict(startMinute=1320, endMinute=1560)])
+        panel.render("fishing-view", data)
+        self.assertEqual(len(panel.log_rows), 2)
+        self.assertIn("次日", panel.tree.set("0", "info"))
+        self.assertEqual(panel.tree.set("0", "value"), "休渔中")
+        self.assertIn(":", panel.tree.set("0", "state"))
+        self.assertFalse(self.errors)
+
+    def test_fishing_plans_and_protection_apply_only_on_save(self):
+        from ui.fishing_dialogs import ProtectionDialog
+        panel = self.app.fishing
+        self.app.tabs.select(4)
+        panel.render("fishing-view", fishing_example())
+        with patch.object(tk.Toplevel, "grab_set"), patch("ui.fishing.save_options") as save:
+            dialog = panel.show_plans()
+            editor = dialog.edit()
+            self.assertNotIn("虹鳟", " ".join(editor.target.cget("values")))
+            editor.spot.current(1)
+            editor.change_place()
+            editor.target.current(1)
+            editor.clocks[0][0].set("22")
+            editor.clocks[1][0].set("02")
+            editor.accept()
+            self.assertEqual(dialog.rules[0]["target"], "rainbow")
+            self.assertEqual(dialog.rules[0]["end"], 120)
+            dialog.edit().accept()
+            dialog.move(-1)
+            dialog.toggle()
+            self.assertFalse(dialog.rules[0]["enabled"])
+            self.assertFalse(panel.options["plans"])
+            dialog.modes["outside"].current(1)
+            dialog.accept()
+            self.assertEqual(len(panel.settings()["plans"]), 2)
+            self.assertEqual(panel.settings()["outside"], "pause")
+            protection = ProtectionDialog(panel)
+            protection.checks["稀有"].set(False)
+            protection.accept()
+            self.assertEqual(panel.settings()["protected"], ["珍稀"])
+            self.assertEqual(save.call_count, 2)
+            panel.render("fishing-view", fishing_example("history"))
+            self.assertEqual(len(panel.options["plans"]), 2)
+            self.assertFalse(self.errors)
+
     def test_manual_bait_survives_target_change_and_refresh_and_can_return_to_auto(self):
         app, page = self.app, self.app.fishing
         app.tabs.select(4)
@@ -388,6 +541,34 @@ class DesktopTests(TestCase):
                     self.assertEqual(opened[-1], ("选择" + d.SLOT_NAME[slot] + "时间段", kind == "makeup"))
                     self.assertIn((kind, slot), app.remembered_windows)
         self.assertEqual(len(opened), 4)
+
+    def test_draft_slots_remember_selection_and_restore_after_edit(self):
+        app = self.app
+        app.normal_fields["dates"] = [datetime(2026, 12, 15).date()]
+        app.normal_switches["morning"].invoke()
+        app.save()
+        self.assertEqual(app.invoke.call_args.kwargs["slot"], "evening")
+        self.assertNotIn("evening_start", app.invoke.call_args.kwargs)
+        app.normal_switches["evening"].invoke()
+        self.assertEqual(app.save_button.cget("state"), "disabled")
+        app.normal_switches["morning"].invoke()
+        self.root.after_cancel(app.preference_timers["DraftSlots"][0])
+        app.flush("DraftSlots")
+        d.set_option.assert_called_once_with("DraftSlots", "morning")
+        db = open_db(":memory:")
+        self.addCleanup(db.close)
+        svc = Checkin(db, clock=lambda: datetime(2026, 12, 12, 8, tzinfo=BEIJING), origin="", account_key="")
+        row = svc.save_normal(["2026-12-15"], "19:00", "21:00", 5)[0]
+        app.draw_rows(svc.listing(), row["id"])
+        app.edit()
+        self.assertEqual(app.normal_switches["evening"].cget("state"), "disabled")
+        self.assertTrue(app.normal_slots["evening"].get())
+        app.new_plan()
+        self.assertTrue(app.normal_slots["morning"].get())
+        self.assertFalse(app.normal_slots["evening"].get())
+        self.assertTrue(app.normal_time_entries["evening"][-1].instate(["disabled"]))
+        self.assertTrue(app.makeup_slots["evening"].get())
+        self.assertFalse(self.errors)
 
     def test_makeup_switches_and_preview(self):
         app = self.app

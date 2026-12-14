@@ -7,7 +7,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from core import angling as a, fishing as f
+from core import angling as a, fishing as f, fishing_plans as plans
 from core.settings import CheckinError, identity_key
 from core.operations import operate
 from core.scheduler import WindowsScheduler
@@ -17,6 +17,7 @@ from core.settings import FARM_TASK, FISHING_TASK
 def home():
     def fish(code, name, temperament, color, rarity, shape):
         return dict(code=code, name=name, region="lake", enabled=True, weight=10,
+                    lengthMm=320, weightGrams=750, basePrice=120,
                     temperament=temperament, color=color, rarity=rarity, shape=shape)
 
     species = [
@@ -51,9 +52,17 @@ def config(**params):
     return dict(dict(version="3", target="rainbow", spot="reef", limit=10, budget=0, sell=False), **params)
 
 
+def schedule(**changes):
+    return dict(dict(start=720, end=780, enabled=True, target="gold", region="lake", spot="bridge"), **changes)
+
+
 def example(section="inventory", active=False):
     h = home()
     items = [caught(fish, i) for i, fish in enumerate(h["rules"]["fish"])]
+    if section == "collection":
+        items = [dict(fish=c["fish"], count=0 if i == 2 else i + 1, maxLengthMm=c["lengthMm"],
+                      maxWeightGrams=c["weightGrams"], firstCaughtUtc=None if i == 2 else c["caughtUtc"])
+                 for i, c in enumerate(items)]
     if section == "history":
         items = [dict(id=str(i), practice=False, message="已钓获", status="Caught", region="lake",
                       spot="reef", createdUtc=item["caughtUtc"], catch=item) for i, item in enumerate(items)]
@@ -62,6 +71,7 @@ def example(section="inventory", active=False):
                 pending="", updated=0, status="等待耐心恢复。" if active else "", nextRun=0,
                 snapshot=h, totals=dict(day="2026-12-13", casts=6, caught=5, sold=0, cost=0),
                 section=section, page=dict(page=1, items=items, total=len(items), sellableCount=3,
+                                           totalCaught=12, discovered=4,
                                            sellableValue=374))
 
 
@@ -70,6 +80,7 @@ class MockSite:
 
     def __init__(self):
         self.home = home()
+        self.inventory = example()["page"]
         self.commands, self.calls = [], []
         self.now = a.timestamp(self.home["serverUtc"])
         self.receipts = {}
@@ -99,7 +110,9 @@ class MockSite:
                 self.home["serverUtc"] = self.utc()
                 return 200, deepcopy(self.home)
             if path == f.ROOT + "inventory":
-                return 200, example()["page"]
+                return 200, deepcopy(self.inventory)
+            if path == f.ROOT + "collection":
+                return 200, example("collection")["page"]
             raise AssertionError(path)
         assert path == f.ROOT + "commands"
         cmd = json.loads(body)
@@ -145,7 +158,13 @@ class MockSite:
             assert cmd["id"] == session["id"]
             self.home["session"] = None
         elif action == "Sell":
-            assert cmd["id"] == "catch0"
+            assert cmd["id"] in ("catch0", "catch2", "catch3")
+        elif action == "Lock":
+            assert isinstance(cmd["locked"], bool)
+            item = next(c for c in self.inventory["items"] if c["id"] == cmd["id"])
+            item["locked"] = cmd["locked"]
+            available = [c for c in self.inventory["items"] if not c["locked"] and not c["sold"]]
+            self.inventory.update(sellableCount=len(available), sellableValue=sum(c["price"] for c in available))
         else:
             raise AssertionError(action)
         self.receipts[body] = data
@@ -271,7 +290,7 @@ class FishingTests(TestCase):
     def test_early_end_keeps_real_hook_and_prefix_charges_and_sells_only_once(self):
         self.site.fight["maxTicks"] = 300
         self.site.end_tick = 79
-        self.start(sell=True, bait="worm", budget=5)
+        self.start(sell=True, protected=[], bait="worm", budget=5)
         status = self.run_job()
         self.assertFalse(status["pending"])
         self.assertEqual(status["totals"], dict(day="2026-12-13", casts=1, cost=5, sold=1, caught=1))
@@ -550,12 +569,12 @@ class FishingTests(TestCase):
         self.assertEqual(result["totals"], {})
         self.site.home["patience"] = 1
         self.site.locked = True
-        self.start(sell=True, budget=3)
+        self.start(sell=True, budget=3, protected=[])
         self.run_job()
         self.assertNotIn("Sell", self.actions)
 
     def test_sale_only_current_catch_and_same_body_on_reconcile(self):
-        self.start(sell=True)
+        self.start(sell=True, protected=[])
         self.site.lost = "Sell"
         state = self.run_job()
         self.assertFalse(state["active"])
@@ -630,6 +649,180 @@ class FishingTests(TestCase):
             with self.subTest(value=value), self.assertRaises(CheckinError):
                 f.Fishing(self.site, self.account).post("Sell", id=value)
         self.assertEqual(self.site.calls, [])
+
+    def test_collection_spots_and_preferences_are_read_only(self):
+        view = operate("fishing-view", section="collection")
+        self.assertEqual(view["page"]["discovered"], 4)
+        self.assertEqual(self.site.calls[-1][1:3], ("/api/fishing/collection", None))
+        options = dict(plans=[schedule()], protected=["珍稀"], outside="pause")
+        f.save_options(self.account, view["snapshot"], options)
+        self.assertEqual(operate("fishing-view", section="spots")["options"], options)
+        self.assertFalse(self.actions)
+        self.assertFalse(f.load_state(self.account))
+
+    def test_single_lock_unlock_and_stale_sale(self):
+        item = self.site.inventory["items"][0]
+        old_offer = f.sale_offer(item)
+        args = dict(account=self.account, catch_id=item["id"], page=2)
+        locked = operate("fishing-lock", **args, locked=True)
+        self.assertIs(locked["locked"], True)
+        self.assertEqual(locked["totals"], {})
+        self.assertEqual(self.site.calls[0][2], {"page": 2, "filter": "all"})
+        self.assertEqual(self.actions, ["Lock"])
+        self.assertEqual(self.site.commands[0]["id"], "catch0")
+        self.assertTrue(item["locked"])
+        self.assertIsNone(f.sale_offer(item))
+        with self.assertRaisesRegex(CheckinError, "变化"):
+            operate("fishing-sell", account=self.account, selected=[old_offer])
+        operate("fishing-lock", **args, locked=True)
+        self.assertEqual(self.actions, ["Lock"])
+        operate("fishing-lock", **args, locked=False)
+        self.assertIs(self.site.commands[-1]["locked"], False)
+        self.assertEqual(f.sale_offer(item), old_offer)
+        self.assertEqual(self.actions, ["Lock", "Lock"])
+
+    def test_lock_rejects_invalid_sold_wrong_account_and_busy(self):
+        for catch_id, locked in (("", True), (None, False), ("catch1", 0), ("catch1", None), ("missing", True)):
+            with self.assertRaises(CheckinError):
+                operate("fishing-lock", account=self.account, catch_id=catch_id, locked=locked)
+        self.site.inventory["items"][0]["sold"] = True
+        with self.assertRaisesRegex(CheckinError, "变化"):
+            operate("fishing-lock", account=self.account, catch_id="catch0", locked=True)
+        with self.assertRaisesRegex(CheckinError, "更换"):
+            operate("fishing-lock", account="another", catch_id="catch1", locked=False)
+        self.start()
+        with self.assertRaisesRegex(CheckinError, "暂停"):
+            operate("fishing-lock", account=self.account, catch_id="catch1", locked=False)
+        self.assertFalse(self.actions)
+
+    def test_lock_reconcile_reuses_original_state_and_operation_id(self):
+        self.site.lost = "Lock"
+        with self.assertRaises(CheckinError):
+            operate("fishing-lock", account=self.account, catch_id="catch1", locked=False)
+        self.assertEqual(f.fishing_status(self.account)["pending"], "Lock")
+        original = self.site.calls[-1][-1]
+        with self.assertRaisesRegex(CheckinError, "核对"):
+            operate("fishing-lock", account=self.account, catch_id="catch1", locked=True)
+        state = operate("fishing-reconcile", account=self.account)
+        self.assertEqual(self.site.calls[-1][-1], original)
+        self.assertEqual(self.actions, ["Lock", "Lock"])
+        self.assertFalse(self.site.inventory["items"][1]["locked"])
+        self.assertFalse(state["pending"])
+        self.assertFalse(state["totals"])
+
+    def test_manual_selection_never_sells_locked_unknown_or_changed_fish(self):
+        items = example()["page"]["items"]
+        first, second = f.sale_offer(items[0]), f.sale_offer(items[2])
+        for selection in ([], [first, first], [dict(first, price=999)], [dict(first, id="")],
+                          [first, dict(second, id="catch1")], [dict(second, id="missing")]):
+            with self.assertRaises(CheckinError):
+                operate("fishing-sell", account=self.account, selected=selection)
+        self.assertFalse(self.actions)
+        result = operate("fishing-sell", account=self.account, selected=[first, second])
+        self.assertIn("2 尾", result["status"])
+        self.assertEqual([cmd["id"] for cmd in self.site.commands], ["catch0", "catch2"])
+        self.assertEqual(result["totals"], {})
+        self.start()
+        with self.assertRaisesRegex(CheckinError, "暂停"):
+            operate("fishing-sell", account=self.account, selected=[first])
+
+    def test_manual_sale_partial_failure_replays_only_uncertain_single_id(self):
+        self.site.lost = "Sell"
+        selected = [f.sale_offer(item) for item in example()["page"]["items"] if not item["locked"]]
+        with self.assertRaisesRegex(CheckinError, "已停止"):
+            operate("fishing-sell", account=self.account, selected=selected)
+        self.assertEqual(f.fishing_status(self.account)["pending"], "Sell")
+        state = operate("fishing-reconcile", account=self.account)
+        self.assertEqual(self.site.commands, [self.site.commands[0]] * 2)
+        self.assertEqual(state["totals"], {})
+        self.assertFalse(state["pending"])
+
+    def test_auto_sale_protects_default_custom_and_unknown(self):
+        h = self.site.home
+        self.assertEqual(plans.default_protected(h), ["稀有", "珍稀"])
+        self.start(sell=True)
+        self.assertIn("保护", self.run_job()["status"])
+        self.assertNotIn("Sell", self.actions)
+        self.site.sleep(65)
+        operate("fishing-pause", account=self.account)
+        self.start(sell=True, protected=["稀有"])
+        self.run_job()
+        self.assertNotIn("Sell", self.actions)
+        self.assertTrue(f.protected_catch(h, {"protected": []}, caught(dict(h["rules"]["fish"][0], rarity=""))))
+        self.assertTrue(f.protected_catch(h, {"protected": []}, caught(dict(h["rules"]["fish"][0], rarity="未知"))))
+        self.assertTrue(f.protected_catch(h, {"protected": [], "knownRarities": ["普通"]}, caught(h["rules"]["fish"][0])))
+
+    def test_daily_schedule_boundaries_priority_and_override(self):
+        h = self.site.home
+        now = f.today(h)
+        night = schedule(start=1320, end=120)
+        cfg = config(plans=[night, schedule(start=60, end=180, target=None)])
+        for hour in (22, 23, 0, 1):
+            self.assertIs(plans.current_plan(cfg, now.replace(hour=hour)), night)
+        self.assertIsNone(plans.current_plan(cfg, now.replace(hour=3)))
+        self.assertEqual(plans.next_transition(cfg, now.replace(hour=23))[0], 3 * 3600)
+        self.start(plans=[schedule(enabled=False), schedule(), schedule(spot="reef", target="rainbow")],
+                   bait="worm")
+        self.run_job()
+        self.assertEqual((self.site.commands[0]["spot"], self.site.commands[0]["bait"]), ("bridge", "corn"))
+        self.site.sleep(3600)
+        self.run_job()
+        self.assertEqual(self.actions.count("Throw"), 1)  # 恢复原手动饵，已超预算
+
+    def test_schedule_idle_wakes_at_boundary_and_uses_cheapest_for_any_fish(self):
+        self.start(plans=[schedule(start=721, end=722, target=None)], outside="pause")
+        status = self.run_job()
+        self.assertEqual(status["nextRun"] - self.site.now, 60)
+        self.assertFalse(self.actions)
+        self.site.sleep(60)
+        self.run_job()
+        self.assertEqual(self.site.commands[0]["spot"], "bridge")
+        self.site.sleep(60)
+        self.assertIn("非计划", self.run_job()["status"])
+
+    def test_schedule_ends_during_charge(self):
+        self.site.sleep(59.5)
+        self.start(plans=[schedule(end=721)])
+        self.run_job()
+        self.assertEqual(self.actions, ["Begin", "Cancel"])
+
+    def test_schedule_fallback_and_closed_recheck(self):
+        h = self.site.home
+        river = deepcopy(h["regions"][0])
+        river.update(open=False, nextChangeUtc="2026-12-13T04:02:00Z")
+        river["region"].update(code="river")
+        h["regions"].append(river)
+        h["rules"]["fish"].append(dict(h["rules"]["fish"][1], code="new", region="river"))
+        rules = [schedule(region="river", target="new")]
+        self.start(plans=rules, unavailable="pause")
+        self.assertEqual(self.run_job()["nextRun"] - self.site.now, 120)
+        self.assertFalse(self.actions)
+        operate("fishing-pause", account=self.account)
+        self.start(plans=rules)
+        self.run_job()
+        self.assertEqual(self.site.commands[0]["region"], "lake")
+        self.site.sleep(120)
+        river.update(open=True, nextChangeUtc=None)
+        self.run_job()
+        self.assertEqual(self.site.commands[3]["region"], "river")
+
+    def test_invalid_schedules_and_overnight_opening(self):
+        for rule in (schedule(end=720), schedule(start=-1), schedule(target="rainbow"), schedule(spot="missing")):
+            with self.assertRaises(CheckinError):
+                self.start(plans=[rule])
+        area = self.site.home["regions"][0]
+        region = area["region"]
+        region.update(days=["0"], windows=[dict(startMinute="1320", endMinute="1560")])
+        now = f.today(self.site.home)
+        self.assertIn("周日", plans.hours(region))
+        self.assertIn("次日 02:00", plans.hours(region))
+        area.update(open=False, nextChangeUtc="2026-12-13T14:00:00Z")
+        self.assertEqual(plans.open_state(area, now), (False, 36000))
+        self.assertEqual(plans.open_state(area, now.replace(day=14, hour=1)), (True, 3600))
+        self.assertFalse(plans.open_state(area, now.replace(day=14, hour=2))[0])
+        self.assertFalse(plans.fits_hours(region, 1380, 60, now))
+        region.update(days=[])
+        self.assertTrue(plans.fits_hours(region, 1380, 60, now))
 
     def test_pause_during_wait_finishes_only_that_cast(self):
         self.start(sell=True)

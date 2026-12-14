@@ -55,6 +55,40 @@ def farm_enabled(config):
     return config["mode"] != "off" or config["feed"] or config["steal"]
 
 
+def order_reserve(snapshot, board):
+    """为下一批三单估算空地。未知订单不重复抵扣已经分配给当前订单的库存和在田收成。"""
+    rules = snapshot["rules"].get("orders") or {}
+    sizes = []
+    for kind in ("ordinary", "featured"):
+        spec = rules.get(kind) or {}
+        count = min(3, int(rules.get(kind + "PerDay", 0)))
+        level = int(snapshot["level"])
+        if (not count or level < int(spec.get("minimumLevel", 0))
+                or 0 < int(spec.get("maximumLevel", 0)) < level):
+            continue
+        kinds, percent = int(spec.get("cropKinds", 0)), int(spec.get("maxYieldPercent", 0))
+        if kinds > 0 and percent > 0:
+            # 不同作物不能共用一块地，按每种作物的基础产量分别向上取整。
+            sizes.extend([kinds * ((percent + 99) // 100)] * count)
+    if len(sizes) < 3:
+        # 较旧站点可能缺少订单规则，按已知最大单估算，最少每单一块。
+        largest = max(sizes, default=1)
+        for order in board["items"]:
+            plots = 0
+            for item in order["items"]:
+                base = max(1, int(item["crop"]["yield"]))
+                plots += (int(item["quantity"]) + base - 1) // base
+            largest = max(largest, plots)
+        sizes.extend([largest] * (3 - len(sizes)))
+    return sum(sorted(sizes, reverse=True)[:3])
+
+
+def waterable(plot, now):
+    return (plot["unlocked"] and bool(plot["crop"]) and bool(plot.get("seasonId"))
+            and int(plot["waterCount"]) < int(plot["maxWaters"])
+            and farm_time(plot["matureUtc"]) > now)
+
+
 def farm_feed_offer(snapshot):
     """计算单次喂食的可用性。snapshot 为农场快照，返回含狗等级、守护时间和果果价格的字典。"""
     rules = snapshot["rules"]
@@ -142,6 +176,8 @@ class Farm:
         self.messages = []
         self.totals = Counter()
         self.orders_ready = False
+        self.reserve = 0
+        self.water_replayed = {}
         self.wake_times = []
 
     @property
@@ -320,6 +356,11 @@ class Farm:
                         "订单播种" if pending["mode"] == "orders" else "指定播种"
                     )
                     self.totals[label] += len(command["slots"])
+                elif action == "Water":
+                    self.totals["浇水"] += len(command["slots"])
+                    self.state.setdefault("watered", {}).update(pending["guard"])
+                    if retry:
+                        self.water_replayed = pending["guard"]
                 elif action == "BuySeeds" and result.get("balance") is not None and not retry:
                     self.totals["购种支出"] += max(0, int(self.snapshot["balance"]) - int(result["balance"]))
                 elif action == "Sell":
@@ -429,6 +470,9 @@ class Farm:
         same = True
         if not feature or feature == "feed":
             same = self.offer(action, guard.get("slot")) == guard
+        elif action == "Water":
+            current = self.water_candidates()
+            same = all(current.get(slot) == stamp for slot, stamp in guard.items())
         elif action == "Harvest":
             # 已清空的原地块可以核对回执，进入新一季的地块不能再次提交旧操作。
             same = all(
@@ -468,6 +512,29 @@ class Farm:
             self.messages.append("服务器状态已变化，请查看当前农场结果。")
             self.save()
         return True
+
+    def water_candidates(self):
+        now = farm_time(self.snapshot["serverUtc"])
+        previous = self.state.get("watered", {})
+        candidates = {}
+        for plot in self.snapshot["plots"]:
+            if waterable(plot, now):
+                slot = str(plot["slot"])
+                stamp = [plot["seasonId"], int(plot["waterCount"])]
+                replayed = self.water_replayed.get(slot)
+                if previous.get(slot) != stamp and (not replayed or replayed[0] != plot["seasonId"]):
+                    candidates[slot] = stamp
+        return candidates
+
+    def auto_water(self):
+        """每次巡查批量浇一次。使用种植季和次数识别旧快照，浇完重读提前后的成熟时间。"""
+        candidates = self.water_candidates()
+        if candidates:
+            result = self.send("Water", feature="own", guard=candidates, slots=list(map(int, candidates)))
+            if result["succeeded"]:
+                self.refresh()
+            elif not result.get("message"):
+                self.messages.append("浇水未成功，下轮重新检查。")
 
     def harvest(self):
         """分开收获订单和空地作物，同品种也不能将两者的回执混作可售数量。"""
@@ -652,6 +719,8 @@ class Farm:
 
         self.wake_times.append(farm_time(board["nextRefreshUtc"]))
         self.orders_ready = not board["needsRefresh"]
+        if self.spare_crop and self.orders_ready:
+            self.reserve = order_reserve(self.snapshot, board)
         active = sorted(
             (o for o in board["items"] if o["acceptedUtc"] and not o["completedUtc"]),
             key=lambda o: (farm_time(o["acceptedUtc"]), int(o["slot"])),
@@ -682,6 +751,9 @@ class Farm:
     def plant(self, needs, *, spare=False):
         """优先用库存种子。返回是否已满足全部订单缺口，失败时保留空地供下轮重试。"""
         free = [plot for plot in self.snapshot["plots"] if plot["unlocked"] and not plot["crop"]]
+        if spare:
+            self.messages.append(f"下一批三单预计需要 {self.reserve} 块地，已预留 {min(self.reserve, len(free))} 块。")
+            free = free[:max(0, len(free) - self.reserve)]
         if not free or not needs:
             return not needs
         seeds, _ = self.inventory()
@@ -928,12 +1000,15 @@ class Farm:
         actions = []
         if self.config["mode"] != "off":
             actions.append(self.own_crops)
+        if farm_enabled(self.config):
+            actions.append(self.auto_water)
         if self.config["feed"]:
             actions.append(self.auto_feed)
         if self.config["steal"]:
             actions.append(self.neighbor_harvest)
         try:
             self.require_open()
+            self.water_replayed = {}
             allowed = self.reconcile(automatic=True)
             for action in actions if allowed else ():
                 try:

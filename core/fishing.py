@@ -7,6 +7,9 @@ from uuid import uuid4
 
 from core.angling import hook, line_estimate, next_length, recommend, reel, timestamp, wait_until
 from core.api import HolaApi
+from core.fishing_plans import (
+    active_plans, check_delay, current_plan, default_protected, planned_choice, validate_options,
+)
 from core.scheduler import WindowsScheduler, task_lock
 from core.settings import (
     BEIJING, FISHING_TASK, CheckinError, get_option, identity_key, origin_setting, set_option, token_for,
@@ -32,8 +35,48 @@ def save_state(account, state):
     set_option("Fishing_" + account, json.dumps(state, ensure_ascii=False))
 
 
+def save_options(account, home, options):
+    """单独保存暂停时编辑的策略，不能覆盖正在写入的渔获或核对记录。"""
+    if not account or account != current_account() or get_option(ACTIVE) == account:
+        raise CheckinError("渔场账号或托管状态已变化，请刷新后再设置。")
+    validate_options(home, options)
+    set_option("FishingOptions_" + account, json.dumps(options, ensure_ascii=False))
+
+
 def valid_catch_id(value):
     return isinstance(value, str) and bool(value.strip()) and len(value) <= 32
+
+
+def check_catch_command(action, fields):
+    """首次提交和断线核对都必须指定单尾编号，解锁必须显式传入 False。"""
+    if action in ("Lock", "Sell") and not valid_catch_id(fields.get("id")):
+        raise CheckinError("缺少单尾渔获编号，不会执行操作。")
+    if action == "Lock" and not isinstance(fields.get("locked"), bool):
+        raise CheckinError("请明确选择锁定或解锁。")
+
+
+def can_lock_catch(catch):
+    return (valid_catch_id(catch.get("id")) and catch.get("sold") is False
+            and isinstance(catch.get("locked"), bool))
+
+
+def sale_offer(catch):
+    """单尾确认信息。站点收到空编号会整篓出售，所有路径都禁止提交空编号。"""
+    if not can_lock_catch(catch) or catch["locked"]:
+        return None
+    fish = catch["fish"]
+    return dict(id=catch["id"], code=fish["code"], rarity=fish.get("rarity"), price=int(catch["price"]))
+
+
+def protected_catch(home, config, catch):
+    fish = catch["fish"]
+    rarity = fish.get("rarity")
+    if not rarity or not rarity.strip() or rarity not in config.get("knownRarities", [rarity]) or not any(
+        f.get("code") == fish.get("code") and f.get("rarity") == rarity for f in home["rules"]["fish"]
+    ):
+        return True
+    protected = config["protected"] if "protected" in config else default_protected(home)
+    return rarity in protected
 
 
 def fishing_status(account):
@@ -72,19 +115,36 @@ def totals_for(state, home):
     return dict(day=day, casts=0, cost=0, caught=0, sold=0)
 
 
-def plan(home, config):
-    """每竿核对目标鱼、手动指定的鱼饵或自动推荐、最新库存与价格。"""
+def check_rules(home, config):
     if not home["rules"]["enabled"]:
         raise CheckinError("站点已暂停开放渔场。")
     if str(home["version"]) != str(config["version"]):
         raise CheckinError("渔场规则已更新，请刷新并确认托管设置。")
     if not (1 <= config["limit"] <= 1440 and 0 <= config["budget"] <= 999999999):
         raise CheckinError("每日竿数请填 1 到 1440，饵费上限请填非负整数。")
+
+
+def plan(home, config):
+    """练习和默认托管使用主面板的目标鱼、钓点及配饵。"""
+    check_rules(home, config)
     choice = recommend(home, config["target"], config["spot"], config.get("bait"))
     area = choice["area"]
     if int(area["region"]["requiredLevel"]) > int(home["level"]):
         raise CheckinError("垂钓等级不足，暂时不能进入该水域。")
     return choice
+
+
+def strategy(home, config, totals):
+    """计划仅替换本竿的钓点和配饵，全部时段共用同一套额度。"""
+    check_rules(home, config)
+    now = today(home)
+    choice, reason = planned_choice(home, config, now)
+    if reason:
+        delay = 86400 if not current_plan(config, now) else 300
+    else:
+        choice = choice or plan(home, config)
+        reason, delay = wait_reason(home, choice, config, totals)
+    return choice, reason, check_delay(home, config, now, delay) if delay else 0
 
 
 def wait_reason(home, choice, config, totals):
@@ -134,14 +194,13 @@ class Fishing:
         if current_account() != self.account:
             raise CheckinError("站点或令牌已变更，渔场操作已停止。")
 
-    def post(self, action, **fields):
+    def post(self, action, *, manual=False, **fields):
         if self.state.get("pending"):
             raise CheckinError("请先核对上一笔渔场操作。")
-        if action == "Sell" and not valid_catch_id(fields.get("id")):
-            raise CheckinError("缺少单尾渔获编号，不会执行出售。")
+        check_catch_command(action, fields)
         body = json.dumps(dict(operationId=uuid4().hex, action=action, **fields),
                           ensure_ascii=False, separators=(",", ":"))
-        self.state["pending"] = dict(action=action, body=body)
+        self.state["pending"] = dict(action=action, body=body, manual=manual)
         self.save()
         return self.submit()
 
@@ -197,7 +256,7 @@ class Fishing:
             self.state.pop("owned")
         elif action == "Cancel":
             self.state.pop("owned", None)
-        elif action == "Sell":
+        elif action == "Sell" and not pending.get("manual"):
             self.state["totals"]["sold"] += 1
         self.state.pop("pending")
         self.save()
@@ -294,7 +353,35 @@ class Fishing:
                 return receipt
             wait_until(monotonic() + 1)
 
-    def finish(self, session, sell=False):
+    def lock_catch(self, page, catch_id, locked):
+        """按编号复查鱼篓。明确设置目标状态，旧页面或重复点击不会反向切换。"""
+        check_catch_command("Lock", dict(id=catch_id, locked=locked))
+        latest = read(self.api, "inventory", page=page, filter="all")
+        catch = next((c for c in latest["items"] if c.get("id") == catch_id), None)
+        if not catch or not can_lock_catch(catch):
+            raise CheckinError("这尾鱼已不在当前鱼篓页或状态已变化，请刷新后重试。")
+        if catch["locked"] != locked:
+            self.post("Lock", manual=True, id=catch_id, locked=locked)
+        self.save(f"已{'锁定' if locked else '解锁'}{catch['fish']['name']}。")
+
+    def sell_selected(self, page, selected):
+        """重新核对本页的完整选择，再逐尾提交。中断时只保留在途的单笔请求。"""
+        if not isinstance(selected, list) or not 1 <= len(selected) <= 24 or any(
+            not isinstance(item, dict) or not valid_catch_id(item.get("id")) for item in selected
+        ) or len({item["id"] for item in selected}) != len(selected):
+            raise CheckinError("请选择本页中未锁定且未出售的渔获。")
+        latest = read(self.api, "inventory", page=page, filter="all")
+        offers = {c["id"]: sale_offer(c) for c in latest["items"]}
+        if any(offers.get(item["id"]) != item for item in selected):
+            raise CheckinError("鱼篓或估值已变化，请刷新后重新选择。")
+        for index, item in enumerate(selected):
+            try:
+                self.post("Sell", manual=True, id=item["id"])
+            except (CheckinError, OSError) as exc:
+                raise CheckinError(f"已确认售出 {index} 尾，后续出售已停止。{exc}") from exc
+        self.save(f"已手动售出 {len(selected)} 尾，合计 {sum(item['price'] for item in selected)} 果果。")
+
+    def finish(self, session, config=None):
         """仅允许出售这次新回执明确标识的未锁定单尾鱼。"""
         owned = self.state["owned"]
         receipt = self.settle(session)
@@ -305,13 +392,14 @@ class Fishing:
             return "免费练习 · " + message
         if catch:
             message = f"钓获 {catch['fish']['name']} · {catch['weightGrams']} 克 · {catch['price']} 果果"
-            if (
-                sell and self.active() and not receipt.get("alreadyProcessed")
-                and catch.get("locked") is False and catch.get("sold") is False
-                and valid_catch_id(catch.get("id"))
-            ):
-                self.post("Sell", id=catch["id"])
-                message += " · 已售出"
+            if config and config["sell"] and self.active() and not receipt.get("alreadyProcessed"):
+                if protected_catch(self.home, config, catch):
+                    message += " · 稀有度保护，已保留"
+                elif sale_offer(catch):
+                    self.post("Sell", id=catch["id"])
+                    message += " · 已售出"
+                else:
+                    message += " · 未自动出售"
         if receipt.get("badge"):
             message += " · 获得勋章 " + receipt["badge"]["name"]
         return message
@@ -321,17 +409,18 @@ class Fishing:
         self.refresh()
         if self.home.get("session"):
             raise CheckinError("已有未结束的垂钓，请在原页面完成或取消后再开始。")
-        choice = plan(self.home, config)
         if practice:
+            choice = plan(self.home, config)
             if not choice["area"]["open"]:
                 raise CheckinError("该水域当前休渔，请选择开放水域练习。")
         else:
             self.state["totals"] = totals_for(self.state, self.home)
-            reason, delay = wait_reason(self.home, choice, config, self.state["totals"])
+            choice, reason, delay = strategy(self.home, config, self.state["totals"])
+            rule = current_plan(config, today(self.home))
             if reason or not self.active():
                 self.save(reason or "托管已暂停。", delay)
                 return
-        self.save("准备抛竿 · " + choice["bait"]["name"])
+        self.save(f"准备抛竿 · {choice['spot']['name']} · {choice['bait']['name']}")
         session = self.post("Begin", version=self.home["version"], region=choice["area"]["region"]["code"],
                             spot=choice["spot"]["code"], bait=choice["bait"]["code"], practice=practice)["session"]
         # aimTarget 是力度，蓄力上升段每 100 ms 约增加 5 点。取首次接近目标的步数。
@@ -343,20 +432,22 @@ class Fishing:
             if current.get("id") != session["id"] or current.get("thrownUtc") or current.get("practice") is not False:
                 raise CheckinError("垂钓会话已变化，未自动抛竿。")
             try:
-                latest = plan(self.home, config)
+                self.state["totals"] = totals_for(self.state, self.home)
+                latest, reason, delay = strategy(self.home, config, self.state["totals"])
             except CheckinError:
                 self.post("Cancel", id=session["id"])
                 raise
-            self.state["totals"] = totals_for(self.state, self.home)
-            reason, delay = wait_reason(self.home, latest, config, self.state["totals"])
-            if not self.active() or latest["bait"]["code"] != session["bait"] or reason:
+            if (not self.active() or reason or current_plan(config, today(self.home)) is not rule
+                    or latest["area"]["region"]["code"] != session["region"]
+                    or latest["spot"]["code"] != session["spot"] or latest["bait"]["code"] != session["bait"]):
                 self.post("Cancel", id=session["id"])
-                self.save(reason or "已暂停或鱼饵发生变化，未抛竿。", delay or 30)
+                self.save(reason or "已暂停或时段、钓点、鱼饵变化，未抛竿。", delay or 30)
                 return
             self.state["owned"]["cost"] = latest["cost"]
         thrown = self.post("Throw", id=session["id"], chargeTicks=charge)["session"]
-        message = self.finish(thrown, sell=not practice and config["sell"])
-        self.save(message, 0 if practice else 30)
+        message = self.finish(thrown, config=None if practice else config)
+        now = datetime.fromtimestamp(monotonic() - self.clock, BEIJING)
+        self.save(message, 0 if practice else check_delay(self.home, config, now, 30))
 
     def reconcile(self):
         """不重新抛竿。优先从本人未结束会话恢复，结算请求只原样重试。"""
@@ -364,11 +455,11 @@ class Fishing:
         live = self.home.get("session") or {}
         pending = self.state.get("pending") or {}
         action = pending.get("action")
-        if action in ("Sell", "Finish"):
-            if action == "Sell":
-                catch_id = json.loads(pending["body"]).get("id")
-                if not valid_catch_id(catch_id):
-                    raise CheckinError("缺少单尾渔获编号，不会执行出售。")
+        if action in ("Sell", "Lock", "Finish"):
+            command = json.loads(pending["body"])
+            if command.get("action") != action:
+                raise CheckinError("待核对的渔场操作与原始请求不符。")
+            check_catch_command(action, command)
             receipt = self.submit()
             if receipt is not None:
                 self.save(receipt.get("message") or "已核对原请求。")
@@ -409,9 +500,16 @@ def view(api, account, section, page):
     result["totals"] = totals_for(result, home)
     result.update(snapshot=home, section=section)
     if section:
-        if section not in ("history", "inventory"):
-            raise CheckinError("请选择鱼篓或垂钓记录。")
-        result["page"] = read(api, section, page=page, filter="all")
+        if not result["active"]:
+            result["options"] = json.loads(get_option("FishingOptions_" + account, "{}"))
+        if section == "collection":
+            result["page"] = read(api, section)
+        elif section == "spots":
+            result["page"] = {}
+        elif section in ("history", "inventory"):
+            result["page"] = read(api, section, page=page, filter="all")
+        else:
+            raise CheckinError("未知渔场页面。")
     return result
 
 
@@ -445,7 +543,8 @@ def worker():
             WindowsScheduler().remove_task(FISHING_TASK)
 
 
-def operate_fishing(command, *, account=None, config=None, section="inventory", page=1, on_update=None):
+def operate_fishing(command, *, account=None, config=None, section="inventory", page=1, selected=None,
+                    catch_id=None, locked=None, on_update=None):
     """桌面只读视图不阻塞后台收线。暂停立即撤销授权，已抛出的这一竿仍会结算。"""
     scheduler = WindowsScheduler()
     if command == "fishing-pause":
@@ -471,15 +570,24 @@ def operate_fishing(command, *, account=None, config=None, section="inventory", 
             job.reconcile()
         elif job.state.get("pending") or job.state.get("owned"):
             raise CheckinError("请先核对上一笔渔场操作。")
+        elif command == "fishing-sell":
+            job.sell_selected(page, selected)
+        elif command == "fishing-lock":
+            job.lock_catch(page, catch_id, locked)
+            return dict(fishing_status(account), catch_id=catch_id, locked=locked)
         elif command == "fishing-practice":
             job.cast(config, practice=True)
         elif command == "fishing-start":
             job.refresh()
             if job.home.get("session"):
                 raise CheckinError("已有未结束的垂钓，请先在原页面完成或取消。")
-            choice = plan(job.home, config)
-            if choice["cost"] > config["budget"]:
-                raise CheckinError("鱼饵单价超过每日饵费上限，请调整预算或等待赠饵。")
+            check_rules(job.home, config)
+            validate_options(job.home, config)
+            if not active_plans(config) or "default" in (config.get("outside", "default"),
+                                                         config.get("unavailable", "default")):
+                choice = plan(job.home, config)
+                if choice["cost"] > config["budget"] and not active_plans(config):
+                    raise CheckinError("鱼饵单价超过每日饵费上限，请调整预算或等待赠饵。")
             if not isinstance(config["sell"], bool):
                 raise CheckinError("请确认是否出售本次渔获。")
             scheduler.register_fishing()

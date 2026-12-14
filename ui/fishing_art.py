@@ -88,7 +88,7 @@ class Lake(Scene):
                                       fill="#8ce5bb", outline="")
 
 
-def fish_icon(parent, fish):
+def fish_icon(parent, fish, checked=None, scale=1):
     """列表鱼形采用站点配色，允许不同体型，忽略无效颜色。"""
     color = fish.get("color", "")
     if not re.fullmatch("#[0-9a-fA-F]{6}", color):
@@ -105,4 +105,16 @@ def fish_icon(parent, fish):
     pen.polygon(((78, 74), (111, 69), (99, 93)), fill="#ffcb79")
     pen.ellipse((47, 57, 67, 77), fill=PAPER)
     pen.ellipse((50, 60, 62, 73), fill="#16353d")
-    return ImageTk.PhotoImage(body.resize((px(48), px(36)), Image.Resampling.LANCZOS), master=parent)
+    width = 48
+    if checked is not None:
+        width += 26
+        row = Image.new("RGBA", (width * 4, 144))
+        row.paste(body, (104, 0))
+        pen = ImageDraw.Draw(row)
+        pen.rounded_rectangle((1, 39, 66, 104), 15, "#08684e" if checked else PAPER,
+                              outline="#08684e" if checked else "#9bb5ae", width=5)
+        if checked:
+            pen.line((15, 72, 28, 85, 53, 58), fill=PAPER, width=8, joint="curve")
+        body = row
+    size = px(width * scale), px(36 * scale)
+    return ImageTk.PhotoImage(body.resize(size, Image.Resampling.LANCZOS), master=parent)

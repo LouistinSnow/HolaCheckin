@@ -39,6 +39,12 @@ def bait_options(home):
     return options
 
 
+def fish_spots(region, target):
+    """有专属钓点时只列这些钓点，其他鱼可以出现在同水域的所有钓点。"""
+    exclusive = [s for s in region["spots"] if target in s["specialFish"]]
+    return exclusive or sorted(region["spots"], key=lambda s: bool(s["specialFish"]))
+
+
 def recommend(home, target, spot=None, bait_code=None):
     """未指定鱼饵时优先匹配性情，再比较实付和赠饵。指定的鱼饵不可用时禁止自动替换。"""
     pair = next((p for p in targets(home) if p[0]["code"] == target), None)
@@ -46,8 +52,7 @@ def recommend(home, target, spot=None, bait_code=None):
         raise CheckinError("目标鱼或水域已不可用，请刷新后重新选择。")
     fish, area = pair
     region = area["region"]
-    exclusive = [s for s in region["spots"] if target in s["specialFish"]]
-    spots = exclusive or sorted(region["spots"], key=lambda s: bool(s["specialFish"]))
+    spots = fish_spots(region, target)
     selected = next((s for s in spots if s["code"] == spot), None) if spot else spots[0]
     if not selected:
         raise CheckinError("该钓点不适合目标鱼，请重新选择。")
@@ -64,7 +69,7 @@ def recommend(home, target, spot=None, bait_code=None):
         preference = option["bait"]["preference"].strip().casefold()
         option["match"] = bool(temperament) and preference == temperament
     selected_bait = min(options, key=lambda o: (not o["match"], o["cost"], -o["gifts"], int(o["bait"]["price"])))
-    return dict(fish=fish, area=area, spot=selected, spots=spots, special=bool(exclusive),
+    return dict(fish=fish, area=area, spot=selected, spots=spots, special=target in selected["specialFish"],
                 manual=bait_code is not None, **selected_bait)
 
 

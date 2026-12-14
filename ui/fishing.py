@@ -1,21 +1,24 @@
 """果果渔场。选定目标鱼后联动水域、钓点和鱼饵，后台托管与免费练习共用同一套规则。"""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from time import monotonic
 import tkinter as tk
 from tkinter import ttk
 
 from core.angling import bait_options, recommend, targets, timestamp
-from core.fishing import current_account, fishing_status, totals_for, wait_reason
+from core.fishing import current_account, fishing_status, save_options, strategy, today, totals_for
+from core.fishing_plans import active_plans, default_protected, hours, rarities, validate_options
 from core.operations import operate
 from core.settings import BEIJING, CheckinError, token_for
-from ui.dpi import font, on_scale, px
-from ui.fishing_art import Lake, fish_icon
+from ui.dpi import font, px
+from ui.fishing_art import Lake
+from ui.fishing_dialogs import PlanDialog, ProtectionDialog, plan_summary
+from ui.fishing_log import FishingLog
 from ui.notices import fit, show_details
-from ui.theme import BG, GOLD, GREEN, INK, MINT, PAPER, SUB, label, panel, row_hover, toggle_switch
+from ui.theme import BG, GOLD, GREEN, INK, MINT, PAPER, SUB, label, panel, toggle_switch
 
 
-class FishingPanel:
+class FishingPanel(FishingLog):
     def __init__(self, app, parent):
         self.app, self.root, self.parent = app, app.root, parent
         self.lake = Lake(parent)
@@ -35,20 +38,23 @@ class FishingPanel:
         self.clear()
 
     def resize(self, event):
-        height = min(px(208), max(px(99), event.height - px(404)))
+        height = min(px(208), max(px(99), event.height - px(420)))
         if self.lake.winfo_reqheight() != height:
             self.lake.configure(height=height)
 
     def make_settings(self, box):
         box.grid_columnconfigure((0, 1), weight=1, uniform="inputs")
-        for row in (1, 3, 4, 6, 7, 8):
+        for row in (1, 3, 4, 6, 7, 9):
             box.grid_rowconfigure(row, weight=1)
         title = tk.Frame(box, bg=PAPER)
         title.grid(row=0, column=0, columnspan=2, sticky="ew")
         label(title, "钓鱼托管", 19, INK, True).pack(side="left")
         self.badge = tk.Button(title, bg=PAPER, bd=0, cursor="hand2", font=font(title, 13, True),
                                activebackground=MINT, command=self.details)
-        self.badge.pack(side="right")
+        self.badge.pack(side="left", padx=(px(7), 0))
+        self.plans_button = self.app.button(title, "定时计划", self.show_plans)
+        self.plans_button.configure(fg_color=MINT, text_color=GREEN, border_width=0)
+        self.plans_button.pack(side="right")
         self.target = ttk.Combobox(box, width=1, font=font(box), state="readonly")
         self.spot = ttk.Combobox(box, width=1, font=font(box), state="readonly")
         self.target.bind("<<ComboboxSelected>>", self.change_target)
@@ -57,7 +63,7 @@ class FishingPanel:
         self.budget = tk.StringVar(box, "0")
         self.sell = tk.BooleanVar(box, False)
         fields = (
-            ("目标鱼", self.target), ("推荐钓点", self.spot),
+            ("默认目标鱼", self.target), ("默认钓点", self.spot),
             ("每日竿数上限", ttk.Spinbox(box, from_=1, to=1440, width=1, textvariable=self.limit, font=font(box))),
             ("每日饵费上限 / 果果", ttk.Spinbox(box, from_=0, to=999999999, width=1,
                                                textvariable=self.budget, font=font(box))),
@@ -79,66 +85,34 @@ class FishingPanel:
         self.fields.append(self.bait)
         self.match = label(card, size=13, color=SUB, bg=mint, width=1)
         self.match.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 0))
-        self.sell_button = toggle_switch(box, self.sell, "自动出售本次渔获")
-        self.sell_button.grid(row=6, column=0, columnspan=2, sticky="w", pady=7)
+        sales = tk.Frame(box, bg=PAPER)
+        sales.grid(row=6, column=0, columnspan=2, sticky="ew", pady=6)
+        self.sell_button = toggle_switch(sales, self.sell, "自动出售本次渔获")
+        self.sell_button.pack(side="left")
+        self.protection = tk.Button(sales, bg=PAPER, fg=GREEN, activebackground=MINT, font=font(box, 13, True),
+                                    bd=0, padx=0, cursor="hand2", command=lambda: ProtectionDialog(self))
+        self.protection.pack(side="right")
+        self.live_plan = tk.Button(box, font=font(box, 13, True), anchor="w", width=1, bd=0, padx=2, pady=0,
+                                   cursor="hand2", bg=PAPER, activebackground=MINT, fg=GREEN, command=self.show_plans)
+        self.live_plan.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(0, 3))
         self.tip = tk.Button(box, font=font(box, 13), anchor="w", width=1, bd=0, padx=2, pady=0,
                              cursor="hand2", bg=PAPER, activebackground=PAPER, fg=SUB, command=self.details)
-        self.tip.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        self.tip.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(0, 6))
         self.primary = self.app.button(box, "开始托管", self.action, True)
-        self.primary.grid(row=8, column=0, sticky="sew", padx=(0, 6))
+        self.primary.grid(row=9, column=0, sticky="sew", padx=(0, 6))
         self.practice = self.app.button(box, "免费练习一竿", self.try_once)
-        self.practice.grid(row=8, column=1, sticky="sew", padx=(6, 0))
-
-    def make_log(self, box):
-        head = tk.Frame(box, bg=PAPER)
-        head.pack(fill="x")
-        self.tabs = {}
-        for key, title in (("inventory", "我的鱼篓"), ("history", "垂钓记录")):
-            button = self.app.button(head, title, lambda k=key: self.refresh(k, 1))
-            button.configure(border_width=0)
-            button.pack(side="left", padx=(0, 5))
-            self.tabs[key] = button
-        self.reload = self.app.button(head, "刷新渔场", self.refresh)
-        self.reload.pack(side="right")
-        self.summary = label(box, size=14, color=SUB, width=1)
-        self.summary.pack(fill="x", pady=(px(13), px(10)))
-        footer = tk.Frame(box, bg=PAPER)
-        footer.pack(side="bottom", fill="x", pady=(9, 0))
-        self.page_label = label(footer, size=13, color=SUB)
-        self.page_label.pack(side="left")
-        self.next = self.app.button(footer, "下一页", lambda: self.refresh(page=self.page + 1))
-        self.next.pack(side="right")
-        self.prev = self.app.button(footer, "上一页", lambda: self.refresh(page=self.page - 1))
-        self.prev.pack(side="right", padx=6)
-        self.tree = ttk.Treeview(box, columns=("info", "value", "state"), height=1, style="Fish.Treeview",
-                                 selectmode="browse")
-        style = ttk.Style(box)
-        self.tree.tag_configure("kept", foreground=GREEN)
-        self.tree.tag_configure("dim", foreground=SUB)
-        self.tree.tag_configure("stripe", background="#f7faf9")
-        row_hover(self.tree)
-        scroll = ttk.Scrollbar(box, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        self.tree.pack(side="left", fill="both", expand=True)
-        self.tree.bind("<Double-1>", self.row_info)
-        self.tree.bind("<Return>", self.row_info)
-        self.empty = label(self.tree, "鱼篓还空着", 15, SUB)
-        self.empty.configure(anchor="center")
-
-        def scale():
-            style.configure("Fish.Treeview", rowheight=px(53), indent=0)
-            for key, width in (("#0", 160), ("info", 130), ("value", 78), ("state", 73)):
-                self.tree.column(key, width=px(width), minwidth=px(55), stretch=True)
-            if getattr(self, "data", None):
-                self.draw_log()
-
-        on_scale(self.tree, scale)
+        self.practice.grid(row=9, column=1, sticky="sew", padx=(6, 0))
 
     def clear(self):
         self.data = self.choice = self.future = None
         self.offline_account = None
         self.section, self.page, self.pages = "inventory", 1, 1
+        self.options = dict(plans=[], protected=[], outside="default", unavailable="default")
+        self.checked_fish.clear()
+        self.search.set("")
+        for combo in (self.inventory_filter, self.rarity_filter, self.place_filter):
+            combo.set("")
+        self.found_filter.current(0)
         self.last_refresh = 0
         self.lake.home = None
         self.lake.meter = None
@@ -156,6 +130,39 @@ class FishingPanel:
         self.tip.configure(text="每天按北京时间结算托管用量")
         self.draw_log()
         self.update_buttons()
+
+    def server_now(self):
+        return today(self.data["snapshot"]) + timedelta(seconds=monotonic() - self.snapshot_at)
+
+    def show_plans(self, selected=None, add=False):
+        if self.data and not self.future and not self.app.busy:
+            dialog = PlanDialog(self)
+            if add:
+                dialog.edit(selected=selected)
+            return dialog
+
+    def store_options(self, parent, **changes):
+        options = {**self.options, **changes}
+        try:
+            save_options(self.data["account"], self.data["snapshot"], options)
+        except (CheckinError, OSError) as exc:
+            self.app.dialog.showerror("保存托管设置", str(exc), parent=parent)
+            return False
+        self.options = options
+        self.update_buttons()
+        self.app.notice.set("策略已保存，点击「开始托管」后执行。")
+        return True
+
+    def show_live_plan(self):
+        if not self.data or not active_plans(self.options):
+            self.live_plan.grid_remove()
+            return
+        summary, _ = plan_summary(self.data["snapshot"], self.options, self.server_now())
+        if not self.data["active"]:
+            summary = "预览  ·  " + summary
+        self.live_plan.configure(text=fit(summary, font(self.root, 13, True),
+                                          max(px(280), self.tip.winfo_width() - px(7))))
+        self.live_plan.grid()
 
     def open(self):
         self.update_buttons()
@@ -196,6 +203,11 @@ class FishingPanel:
             self.app.notice.set(message)
         self.tip.configure(text="读取失败，请刷新重试" if command == "fishing-view" else "操作未完成，请查看通知")
         self.sync_status()
+        if command == "fishing-sell":
+            self.checked_fish.clear()
+            self.draw_log()
+        if command in ("fishing-lock", "fishing-sell"):
+            self.refresh()
         self.update_buttons()
 
     def render(self, command, data):
@@ -203,8 +215,13 @@ class FishingPanel:
             self.lake.set_meter(None)
             self.app.notice.set(data.get("status", ""))
             self.sync_status()
+            if (command == "fishing-lock" and self.section == "inventory" and self.data
+                    and self.data["account"] == data["account"]):
+                self.apply_lock(data["catch_id"], data["locked"])
+            else:
+                self.checked_fish.clear()
             self.update_buttons()
-            self.refresh(page=1)
+            self.refresh(page=self.page if command in ("fishing-lock", "fishing-sell") else 1)
             return
         if self.data and data["account"] != self.data["account"]:
             self.clear()
@@ -213,14 +230,26 @@ class FishingPanel:
         self.data = data
         self.offline_account = None
         home = data["snapshot"]
+        self.snapshot_at = monotonic()
+        page = int(data["page"].get("page", 1))
+        if self.section != data["section"] or self.page != page or init:
+            self.checked_fish.clear()
+            self.log_rows.clear()
+            self.tree.yview_moveto(0)
+        if data["active"]:
+            self.checked_fish.clear()
         self.section = data["section"]
-        self.page = int(data["page"]["page"])
+        self.page = page
         self.lake.home = home
         self.lake.meter = data.get("meter")
         self.lake.draw()
         self.app.show_balance(home["balance"])
         config = data.get("config") or {}
         if init or data["active"]:
+            options = {**config, **(data.get("options") or {})}
+            self.options = dict(plans=options.get("plans", []), protected=options.get("protected", default_protected(home)),
+                                knownRarities=options.get("knownRarities", rarities(home)),
+                                outside=options.get("outside", "default"), unavailable=options.get("unavailable", "default"))
             self.limit.set(str(config.get("limit", 10)))
             self.budget.set(str(config.get("budget", 0)))
             self.sell.set(config.get("sell", False))
@@ -229,6 +258,10 @@ class FishingPanel:
         else:
             target = self.fish[before][0]["code"] if before >= 0 else None
             spot = self.spots[location]["code"] if location >= 0 else None
+        names = rarities(home)
+        self.options["protected"] = [r for r in names if r in self.options["protected"]
+                                     or r not in self.options["knownRarities"]]
+        self.options["knownRarities"] = names
         self.fish = targets(home)
         self.target.configure(values=[
             f"{f['name']}  ·  {a['region']['name']}" for f, a in self.fish
@@ -300,77 +333,10 @@ class FishingPanel:
         availability = "开放中" if area["open"] else "休渔中"
         if level > int(self.data["snapshot"]["level"]):
             availability = f"Lv. {level} 解锁"
-        self.match.configure(text=f"{reason}  ·  {availability}", fg=SUB if choice["match"] else GOLD)
+        text = f"{availability}  ·  {hours(area['region'])}  ·  {reason}"
+        self.match.configure(text=fit(text, font(self.root, 13), max(px(270), self.match.winfo_width()-5)),
+                             fg=SUB if choice["match"] else GOLD)
         self.update_buttons()
-
-    def draw_log(self):
-        inventory = self.section == "inventory"
-        for key, button in self.tabs.items():
-            button.configure(fg_color=MINT if key == self.section else PAPER,
-                             text_color=GREEN if key == self.section else SUB)
-        titles = ("鱼种", "长度 / 重量", "估值", "状态") if inventory else ("渔获 / 结果", "垂钓时间", "类型", "钓点")
-        for column, title in zip(("#0", "info", "value", "state"), titles):
-            self.tree.heading(column, text=title, anchor="w")
-        self.tree.delete(*self.tree.get_children())
-        self.icons = {}
-        data = self.data["page"] if self.data else {}
-        items, total = data.get("items", []), int(data.get("total", 0))
-        per_page = 24 if inventory else 20
-        self.pages = max(1, (total + per_page - 1) // per_page)
-        self.page_label.configure(text=f"第 {self.page} / {self.pages} 页")
-        if not data:
-            summary = "刷新渔场可查看渔获和垂钓记录"
-        elif inventory:
-            summary = f"共 {total} 尾    ·    可售 {data['sellableCount']} 尾    ·    可售估值 {int(data['sellableValue']):,} 果果"
-        else:
-            summary = f"共 {total} 竿    ·    包含正式垂钓与免费练习"
-        self.summary.configure(text=summary)
-        if not items:
-            empty = "还没有渔获" if inventory else "暂无垂钓记录"
-            self.empty.configure(text=empty if data else "连接渔场后，渔获会显示在这里")
-            self.empty.place(relx=.5, rely=.56, anchor="center")
-            return
-        self.empty.place_forget()
-        spots = {(r["region"]["code"], s["code"]): s["name"]
-                 for r in self.data["snapshot"]["regions"] for s in r["region"]["spots"]}
-        for i, item in enumerate(items):
-            catch = item if inventory else item.get("catch")
-            options = {}
-            if catch:
-                fish = catch["fish"]
-                title = fish["name"]
-                if fish["code"] not in self.icons:
-                    self.icons[fish["code"]] = fish_icon(self.tree, fish)
-                options["image"] = self.icons[fish["code"]]
-            else:
-                title = item["message"] or item["status"]
-            tags = ["stripe"] if i % 2 else []
-            if inventory:
-                size = f"{int(item['lengthMm']) / 10:g} cm  /  {item['weightGrams']} g"
-                values = (size, f"{item['price']} 果果", "已保留" if item["locked"] else "可出售")
-                if item["locked"]:
-                    tags.append("kept")
-            else:
-                when = datetime.fromtimestamp(timestamp(item["createdUtc"]), BEIJING)
-                values = (when.strftime("%m-%d  %H:%M"), "练习" if item["practice"] else "正式",
-                          spots.get((item["region"], item["spot"]), item["spot"]))
-                if not catch:
-                    tags.append("dim")
-            self.tree.insert("", "end", iid=str(i), text="  " + title, values=values, tags=tags, **options)
-
-    def row_info(self, event):
-        if not self.data or not self.tree.selection():
-            return
-        item = self.data["page"]["items"][int(self.tree.selection()[0])]
-        catch = item if self.section == "inventory" else item.get("catch")
-        lines = [item["message"]] if item.get("message") else []
-        if catch:
-            fish = catch["fish"]
-            lines.extend([f"{fish['name']}    {fish['rarity']}    {fish['temperament']}",
-                          f"体长 {int(catch['lengthMm']) / 10:g} 厘米    重量 {catch['weightGrams']} 克",
-                          f"估值 {catch['price']} 果果"])
-            lines.append(datetime.fromtimestamp(timestamp(catch["caughtUtc"]), BEIJING).strftime("%Y-%m-%d %H:%M:%S"))
-        show_details(self.root, "垂钓详情", "\n".join(lines) or item.get("status", ""))
 
     def update_buttons(self):
         data = self.data or {}
@@ -387,6 +353,15 @@ class FishingPanel:
             control.configure(state=("readonly" if control in (self.target, self.spot, self.bait) else "normal")
                               if editable else "disabled")
         self.sell_button.configure(state="normal" if editable else "disabled")
+        count = len(active_plans(self.options))
+        self.plans_button.configure(text=f"定时计划 · {count}" if count else "定时计划")
+        self.plans_button.state(["!disabled" if data and enabled else "disabled"])
+        self.live_plan.configure(state="normal" if enabled else "disabled")
+        self.protection.configure(text=f"稀有度保护 · {len(self.options['protected'])}  ›" if data else "稀有度保护  ›",
+                                  state="normal" if data and enabled else "disabled")
+        self.spot_button.state(["!disabled" if editable else "disabled"])
+        self.show_live_plan()
+        self.update_sales()
         if active:
             text, badge, color = "暂停托管", "●  托管中", GREEN
         elif pending:
@@ -422,8 +397,10 @@ class FishingPanel:
                 raise ValueError
         except ValueError:
             raise CheckinError("每日竿数请填 1 到 1440，饵费上限请填 0 到 999999999 的整数。") from None
+        validate_options(self.data["snapshot"], self.options)
         return dict(target=self.choice["fish"]["code"], spot=self.choice["spot"]["code"], bait=self.bait_code,
-                    version=self.data["snapshot"]["version"], limit=limit, budget=budget, sell=self.sell.get())
+                    version=self.data["snapshot"]["version"], limit=limit, budget=budget, sell=self.sell.get(),
+                    **self.options)
 
     def try_once(self):
         if self.choice:
@@ -446,36 +423,46 @@ class FishingPanel:
             return
         d = self.data
         if d.get("pending"):
-            detail = "将按原编号核对出售这尾鱼的请求。" if d["pending"] == "Sell" else "核对原请求，完成或撤销本机这竿，不会重新抛竿。"
+            detail = {
+                "Sell": "将按原编号核对出售这尾鱼的请求。",
+                "Lock": "将按原编号核对这尾鱼的锁定或解锁请求，不会出售渔获。",
+            }.get(d["pending"], "核对原请求，完成或撤销本机这竿，不会重新抛竿。")
             if self.app.dialog.askyesno("核对上次操作", detail, parent=self.root):
                 self.app.invoke("fishing-reconcile", account=d["account"])
         elif self.choice:
             try:
                 config = self.settings()
+                _, reason, _ = strategy(d["snapshot"], config, d["totals"])
             except CheckinError as exc:
                 self.app.dialog.showerror("托管设置", str(exc), parent=self.root)
                 return
             c = self.choice
             bait = c["bait"]
-            reason, _ = wait_reason(d["snapshot"], c, config, d["totals"])
-            if c["cost"] > config["budget"]:
+            plans = active_plans(config)
+            if not plans and c["cost"] > config["budget"]:
                 self.app.dialog.showinfo("饵费上限", f"{bait['name']}每竿需要 {c['cost']} 果果，"
                                         "请调整每日饵费上限或等待赠饵。", parent=self.root)
                 return
             mode = "手动选饵" if c["manual"] else "自动选饵"
             prompt = [
-                f"目标鱼  {c['fish']['name']}    ·    {c['area']['region']['name']} / {c['spot']['name']}",
-                f"{mode}  {bait['name']}    ·    赠饵 {c['gifts']} 份    ·    本竿预计 {c['cost']} 果果",
+                f"默认目标  {c['fish']['name']}    ·    {c['area']['region']['name']} / {c['spot']['name']}",
+                f"默认{mode}  {bait['name']}    ·    赠饵 {c['gifts']} 份    ·    预计 {c['cost']} 果果 / 竿",
                 f"每天最多 {config['limit']} 竿，饵费最多 {config['budget']} 果果，每竿消耗 1 点耐心。",
-                "只出售每竿新钓到的未锁定渔获。" if config["sell"] else "新渔获全部留在鱼篓。",
+                ("只自动出售未锁定的新渔获。保留稀有度为 " + ("、".join(config["protected"]) or "无") +
+                 "，未知稀有度一律保留。") if config["sell"] else "新渔获全部留在鱼篓。",
                 "后台每天运行，直至暂停。请勿同时在网页消耗同一份赠饵。",
             ]
-            if c["manual"]:
+            if plans:
+                outside = "等待下一计划" if config["outside"] == "pause" else "使用默认设置"
+                closed = "等待开放" if config["unavailable"] == "pause" else "使用默认设置"
+                prompt.insert(0, f"已启用 {len(plans)} 条定时计划，计划内自动配饵。\n"
+                              f"非计划时段{outside}，钓点暂不可用时{closed}。")
+            if c["manual"] and not plans:
                 if bait["code"] == (d["snapshot"].get("specialBait") or {}).get("code"):
                     prompt.append("只用指定特殊饵，库存耗尽后暂停托管。")
                 elif c["gifts"] and int(bait["price"]):
                     prompt.append(f"只用指定鱼饵，赠饵用完后每竿 {bait['price']} 果果，受每日饵费上限限制。")
-            if not c["match"]:
+            if not c["match"] and not plans:
                 prompt.append("指定鱼饵与目标鱼性情不匹配，仍将按你的选择使用。" if c["manual"]
                               else "没有偏好完全匹配的鱼饵，将按当前花费优先使用低价饵。")
             if d.get("other"):
@@ -491,11 +478,16 @@ class FishingPanel:
             return
         d = self.data
         totals = d["totals"]
-        lines = [f"今日托管 {totals['casts']} 竿，钓获 {totals['caught']} 尾，出售 {totals['sold']} 尾，饵费 {totals['cost']} 果果。"]
+        lines = [f"今日托管 {totals['casts']} 竿，钓获 {totals['caught']} 尾，自动出售 {totals['sold']} 尾，"
+                 f"保留 {max(0, totals['caught'] - totals['sold'])} 尾，饵费 {totals['cost']} 果果。"]
+        if active_plans(self.options):
+            lines.extend(plan_summary(d["snapshot"], self.options, self.server_now()))
+        if self.sell.get():
+            lines.append("自动出售保留    " + ("、".join(self.options["protected"]) or "仅保留未知稀有度"))
         if self.choice:
             c = self.choice
             mode = "手动" if c["manual"] else "自动"
-            lines.extend([f"{c['fish']['name']} · {c['fish']['temperament']}    {c['area']['region']['name']} / {c['spot']['name']}",
+            lines.extend([f"默认目标    {c['fish']['name']} · {c['fish']['temperament']}    {c['area']['region']['name']} / {c['spot']['name']}",
                           f"{mode}选饵  {c['bait']['name']} · 偏好 {c['bait']['preference']} · 赠饵余 {c['gifts']} 份 · 预计 {c['cost']} 果果 / 竿",
                           c["bait"]["description"]])
         if d["active"] and d["nextRun"]:
@@ -509,6 +501,9 @@ class FishingPanel:
         if self.future or not self.data:
             return
         d = self.data
+        self.show_live_plan()
+        if self.section == "spots":
+            self.draw_spots()
         try:
             current = fishing_status(d["account"])
         except (ValueError, OSError):
@@ -520,5 +515,7 @@ class FishingPanel:
         age = monotonic() - self.last_refresh
         if age > 3 and (d["updated"] != current["updated"] or d["active"] != current["active"]):
             self.refresh(page=1)
-        elif age > 60 and d["active"]:
+        elif age > 60 or (age > 3 and any(
+                area.get("nextChangeUtc") and timestamp(area["nextChangeUtc"]) <= self.server_now().timestamp()
+                for area in d["snapshot"]["regions"])):
             self.refresh()

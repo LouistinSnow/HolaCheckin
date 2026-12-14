@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from contextlib import nullcontext
 
 from core.settings import CheckinError, FARM_DEFAULTS
-from core.farm import Farm, farm_time, operate_farm, run_farm_worker
+from core.farm import Farm, farm_time, operate_farm, order_reserve, run_farm_worker
 from core.manual import action_preview, trade_quantity, order_shortages
 
 
@@ -265,6 +265,8 @@ class FarmTests(TestCase):
         """输入 result 为单次模拟采摘回执或 None，产量单位为个。返回所有已提交的模拟指令列表。"""
         farm = self.farm
         farm.config = dict(FARM_DEFAULTS, steal=True)
+        for plot in farm.snapshot["plots"]:
+            plot["waterCount"] = plot["maxWaters"]
         neighbor = self.data["neighbor"]
         neighbor["plots"][0].update(slot=8, seasonId="season-z")
         submitted = []
@@ -509,7 +511,8 @@ class FarmTests(TestCase):
         """同品种订单、旧季和空地分别记账。两轮巡查后仅出售空地当季的非预留收成。"""
         farm, s, board = self.farm, self.farm.snapshot, self.data["board"]
         farm.config = dict(FARM_DEFAULTS, mode="orders", spareCrop="carrot")
-        s["plots"] = [dict(s["plots"][4], slot=i) for i in (1, 2, 3)]
+        s["plots"] = [dict(s["plots"][4], slot=i) for i in range(1, 7)]
+        s["rules"]["orders"] = dict(ordinaryPerDay=3, ordinary=dict(cropKinds=1, maxYieldPercent=100))
         crop = s["rules"]["crops"][0]
         batch = dict(self.data["seeds"][0], quantity=2)
         owned = dict(self.data["produce"][0], quantity=10, reservedQuantity=10)
@@ -533,12 +536,17 @@ class FarmTests(TestCase):
                 for slot in fields["slots"]:
                     p = s["plots"][slot - 1]
                     self.assertIsNone(p["crop"])
-                    p.update(crop=crop, seasonId=f"new-{slot}", matureUtc="2026-12-12T08:00:00Z")
+                    second = s["serverUtc"] >= "2026-12-12T08:00:00Z"
+                    p.update(crop=crop, seasonId=f"next-{slot}" if second else f"new-{slot}", waterCount=0,
+                             matureUtc="2026-12-12T08:40:00Z" if second else "2026-12-12T08:00:00Z")
                     batch["quantity"] -= 1
                     self.assertGreaterEqual(batch["quantity"], 0)
             elif action == "BuySeeds":
                 batch["quantity"] += fields["quantity"]
                 reply.update(seedBatchId="batch")
+            elif action == "Water":
+                for slot in fields["slots"]:
+                    s["plots"][slot - 1]["waterCount"] += 1
             elif action == "Harvest":
                 for slot in fields["slots"]:
                     s["plots"][slot - 1].update(crop=None, seasonId=None, matureUtc=None)
@@ -558,6 +566,8 @@ class FarmTests(TestCase):
         farm.run()
         self.assertEqual([p["slots"] for p in posts if p["action"] == "Plant"], [[1], [2], [3]])
         self.assertEqual(farm.state["sparePlots"], {"2": "new-2", "3": "new-3"})
+        self.assertEqual([p["slots"] for p in posts if p["action"] == "Water"], [[1, 2, 3]])
+        self.assertTrue(all(not p["crop"] for p in s["plots"][3:]))
         s["serverUtc"] = "2026-12-12T08:05:00Z"
         s["plots"][2]["seasonId"] = "manually-replanted"
         owned.update(reservedQuantity=29)
@@ -573,7 +583,63 @@ class FarmTests(TestCase):
         self.assertEqual(owned["quantity"], 29)
         self.assertEqual(farm.state["sales"]["spare:2:carrot"]["quantity"], 3)
         self.assertEqual(posts[-1]["slots"], [1, 2, 3])
+        self.assertEqual(posts[-1]["action"], "Water")
+        self.assertTrue(all(not p["crop"] for p in s["plots"][3:]))
         self.assertIn("出售收入 10 果果", farm.state["status"])
+
+    def test_three_order_estimate_and_insufficient_land(self):
+        farm, board = self.farm, self.data["board"]
+        farm.config.update(mode="orders", spareCrop="carrot")
+        s = farm.snapshot
+        s["rules"]["orders"] = dict(ordinaryPerDay="2", featuredPerDay=1,
+                                    ordinary=dict(cropKinds=2, maxYieldPercent=90),
+                                    featured=dict(cropKinds="3", maxYieldPercent=150))
+        self.assertEqual(order_reserve(s, board), 10)
+        s["plots"] = [dict(s["plots"][4], slot=i) for i in range(1, 11)]
+        farm.read = Mock(return_value=dict(board, items=[]))
+        farm.refresh = Mock()
+        farm.inventory = Mock(return_value=([], {}))
+        farm.send = Mock(return_value=dict(succeeded=True, seedBatchId="new"))
+        farm.own_crops()
+        farm.send.assert_not_called()
+        s["plots"].extend(dict(s["plots"][0], slot=i) for i in (11, 12))
+        farm.own_crops()
+        self.assertEqual(farm.send.call_args_list[0].kwargs["quantity"], 2)
+        self.assertEqual(farm.send.call_args_list[1].kwargs["slots"], [1, 2])
+
+    def test_water_eligible_only_once_and_guard_retry(self):
+        farm = self.farm
+        farm.config.update(mode="crop", crop="carrot")
+        s = farm.snapshot
+        s["plots"][1]["waterCount"] = 3
+        s["plots"][2]["unlocked"] = False
+        farm.refresh = Mock()
+        self.api.request.return_value = 200, dict(succeeded=True)
+        farm.auto_water()
+        self.assertEqual(json.loads(self.api.request.call_args.kwargs["body"])["slots"], [4])
+        self.assertEqual(farm.totals["浇水"], 1)
+        farm.totals.clear()
+        self.api.request.reset_mock()
+        farm.auto_water()
+        self.api.request.assert_not_called()
+        s["plots"][3]["waterCount"] = 1
+        self.api.request.side_effect = CheckinError("连接中断")
+        with self.assertRaises(CheckinError):
+            farm.auto_water()
+        s["plots"][3]["seasonId"] = "next"
+        self.assertTrue(farm.reconcile(automatic=True))
+        self.assertNotIn("pending", farm.state)
+        self.assertEqual(self.api.request.call_count, 1)
+
+    def test_water_rejection_does_not_stop_feeding(self):
+        farm = self.farm
+        farm.config.update(feed=True)
+        self.api.request.return_value = 200, dict(succeeded=False, message="浇水次数已满")
+        farm.auto_feed = Mock()
+        farm.run()
+        self.assertIn("浇水次数已满", farm.state["status"])
+        farm.auto_feed.assert_called_once()
+        self.assertNotIn("watered", farm.state)
 
     def test_order_spare_off_and_blocked(self):
         """旧版配置不补种，订单缺种时保留土地，订单板异常时不卖不种空地。"""
@@ -602,7 +668,7 @@ class FarmTests(TestCase):
     def test_spare_no_orders_and_no_money(self):
         farm = self.farm
         farm.config.update(mode="orders", spareCrop="carrot")
-        farm.snapshot["plots"] = farm.snapshot["plots"][4:]
+        farm.snapshot["plots"] = [dict(farm.snapshot["plots"][4], slot=i) for i in range(5, 9)]
         farm.snapshot["balance"] = 0
         farm.read = Mock(return_value=dict(self.data["board"], items=[]))
         farm.refresh = Mock()
@@ -675,6 +741,8 @@ class FarmTests(TestCase):
             farm.state.update(scanAt=1e11, neighbors={"neighbor": 1e11})
             self.api.request.side_effect = [
                 (200, s),
+                (200, dict(succeeded=True)),
+                (200, s),
                 (200, dict(items=[], total=0, page=1)),
                 (200, self.data["neighbor"]),
                 (200, dict(succeeded=True, quantity=1)),
@@ -682,6 +750,7 @@ class FarmTests(TestCase):
             ]
             view = operate_farm("farm-once", account=farm.account)
             self.assertIn("采摘 1 块", view["status"])
+            self.assertIn("浇水 3 块", view["status"])
             self.assertGreater(view["nextRun"], view["lastRun"])
 
     def test_wrong_account_worker(self):

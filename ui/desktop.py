@@ -28,6 +28,8 @@ from core.settings import (
     FRUIT_COMMANDS,
     CheckinError,
     beijing_now,
+    get_option,
+    set_option,
     load_time_windows,
     load_cost_limit,
     save_time_window,
@@ -183,11 +185,17 @@ class Desktop(WalletPage):
                                self.on_tab, pinned={3: account})
         normal, makeup, farm, fruit, fishing = self.tabs.pages
         self.tab_kinds = dict(zip(map(str, self.tabs.pages), ("normal", "makeup", "farm", "fruit", "fishing")))
+        selected = get_option("DraftSlots", ",".join(SLOT_NAME)).split(",")
+        self.normal_slots = {slot: tk.BooleanVar(root, slot in selected) for slot in SLOT_NAME}
+        self.normal_switches = {}
         self.makeup_slots = {slot: tk.BooleanVar(root, True) for slot in SLOT_NAME}
         self.makeup_switches = {}
         self.trees, self.view_buttons, self.enable_btn = {}, {}, None
         self.build_plan(normal, "normal")
         self.build_plan(makeup, "makeup")
+        self.update_slots()
+        if not any(v.get() for v in self.normal_slots.values()):
+            self.notice.set("请至少开启一个签到时段，再保存草稿。")
         wallet = panel(fruit, 20)
         wallet.shell.pack(fill="both", expand=True)
         self.add_fruit_page(wallet)
@@ -264,11 +272,12 @@ class Desktop(WalletPage):
             slot_label = label(heading, f"  {title}时段", 13, GOLD if col == 1 else "#534990", True)
             symbol(slot_label, slot)
             slot_label.pack(side="left")
-            if not normal:
-                toggle = toggle_switch(heading, self.makeup_slots[slot])
-                toggle.pack(side="left", padx=8)
-                self.makeup_switches[slot] = toggle
-                self.makeup_slots[slot].trace_add("write", self.update_makeup_slots)
+            variables = self.normal_slots if normal else self.makeup_slots
+            switches = self.normal_switches if normal else self.makeup_switches
+            toggle = toggle_switch(heading, variables[slot])
+            toggle.pack(side="left", padx=8)
+            switches[slot] = toggle
+            variables[slot].trace_add("write", partial(self.update_slots, kind))
             frame = tk.Frame(form, bg=PAPER)
             frame.grid(row=1, column=col, sticky="ew", padx=(0, 12))
             bounds = self.remembered_windows.get((kind, slot), DEFAULT_WINDOWS[slot])
@@ -335,7 +344,7 @@ class Desktop(WalletPage):
         tree = table(card, cols, many=not normal)
         tree.empty = tk.Frame(tree, bg=PAPER)
         label(tree.empty, "还没有签到计划" if normal else "还没有补签预览", 17, INK, True).pack(pady=(0, 7))
-        label(tree.empty, "选择日期，保存早晚草稿，再勾选启用。" if normal else "选择过往日期和时段，点击「预览补签和报价」。", 14, SUB).pack()
+        label(tree.empty, "选择日期和时段，保存草稿后勾选启用。" if normal else "选择过往日期和时段，点击「预览补签和报价」。", 14, SUB).pack()
         tree.tag_configure("checked", background="#effaf4")
         tree.column("check", stretch=False, anchor="center")
         tree.column("menu", stretch=False, anchor="center")
@@ -349,14 +358,23 @@ class Desktop(WalletPage):
         scroll = tree.master.winfo_children()[1]
         tree.configure(yscrollcommand=partial(self.scrolled, kind, scroll))
 
-    def update_makeup_slots(self, *_):
-        """关闭某一时段时保留原值，预览仅提交开启的时段。"""
-        enabled = False
-        for slot, var in self.makeup_slots.items():
-            enabled |= var.get()
-            for entry in self.makeup_time_entries[slot]:
-                entry.state(["!disabled" if var.get() else "disabled"])
-        self.preview_button.state(["!disabled" if enabled and not self.busy else "disabled"])
+    def update_slots(self, changed=None, *_):
+        """停用的时间仍保留原值。单条编辑临时锁定时段，不覆盖新草稿偏好。"""
+        for slots, entries, button in (
+            (self.normal_slots, self.normal_time_entries, self.save_button),
+            (self.makeup_slots, self.makeup_time_entries, self.preview_button),
+        ):
+            for slot, var in slots.items():
+                for entry in entries[slot]:
+                    entry.state(["!disabled" if var.get() else "disabled"])
+            enabled = any(v.get() for v in slots.values())
+            button.state(["!disabled" if enabled and not self.busy else "disabled"])
+        for switch in self.normal_switches.values():
+            switch.configure(state="disabled" if self.edit_id else "normal")
+        if changed == "normal" and not self.edit_id:
+            selected = ",".join(s for s, v in self.normal_slots.items() if v.get())
+            self.defer_preference("DraftSlots", partial(set_option, "DraftSlots", selected))
+            self.notice.set("请选择至少一个签到时段。" if not selected else "保存草稿只会添加已开启的时段。")
 
     def scrolled(self, kind, scroll, first, last):
         """输入 kind 为页名，scroll 为滚动条，first、last 为可见区间比例。同步状态标签，无返回值。"""
@@ -640,7 +658,7 @@ class Desktop(WalletPage):
         if not days:
             raise CheckinError("请在日历中选择至少一个日期。")
         if not slots:
-            raise CheckinError("请选择要补签的时段。")
+            raise CheckinError("请至少开启一个时段。")
         start, end = (value.get().strip() for value in variables[slots[0]])
         result = {"days": days, "start": start, "end": end, "slot": slots[0]}
         if len(slots) == 2:
@@ -772,7 +790,7 @@ class Desktop(WalletPage):
         for button in self.action_buttons:
             button.state(["!disabled"])
         self.update_fruit_buttons()
-        self.update_makeup_slots()
+        self.update_slots()
         self.farm.update_buttons()
         self.fishing.update_buttons()
         try:
@@ -1193,7 +1211,9 @@ class Desktop(WalletPage):
             self.new_plan()
             return
         try:
-            slots = [self.jobs[self.edit_id]["slot"]] if self.edit_id else list(SLOT_NAME)
+            slots = [self.jobs[self.edit_id]["slot"]] if self.edit_id else [
+                s for s, enabled in self.normal_slots.items() if enabled.get()
+            ]
             inputs = self.fields(self.normal_fields, slots)
             inputs["max_cost"] = int(self.cost.get())
             if self.edit_id:
@@ -1209,25 +1229,27 @@ class Desktop(WalletPage):
         if not row or row["kind"] != "normal" or row["state"] not in {"draft", "scheduled"}:
             self.notice.set("请选择一条正常签到草稿或已排程的计划。")
             return
+        if not self.edit_id:
+            self.draft_selection = {s: var.get() for s, var in self.normal_slots.items()}
         self.edit_id = row["id"]
         self.tabs.select(0)
         first, last = (job_time(row, field).strftime("%H:%M:%S") for field in ("window_start", "window_end"))
         self.set_dates(self.normal_fields, [date.fromisoformat(row["day"])])
         self.set_window_fields(self.normal_fields[row["slot"]], (first, last))
-        for period, entries in self.normal_time_entries.items():
-            for entry in entries:
-                entry.state(["!disabled"] if period == row["slot"] else ["disabled"])
+        for period, var in self.normal_slots.items():
+            var.set(period == row["slot"])
         self.set_form_cost(row["max_cost"])
         self.save_button.configure(text=f"保存{SLOT_NAME[row['slot']]}修改")
         self.notice.set("修改排程后，请再次启用该计划。")
 
     def clear_edit(self):
         """退出当前计划的编辑状态。无输入，无返回值。"""
+        if self.edit_id:
+            for slot, var in self.normal_slots.items():
+                var.set(self.draft_selection[slot])
         self.edit_id = None
         self.save_button.configure(text="保存草稿")
-        for entries in self.normal_time_entries.values():
-            for entry in entries:
-                entry.state(["!disabled"])
+        self.update_slots()
 
     def new_plan(self):
         """开始新草稿并沿用上次输入的时段。无输入，无返回值。"""

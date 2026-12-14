@@ -6,7 +6,7 @@ from time import monotonic, time as epoch_now
 import tkinter as tk
 from tkinter import simpledialog, ttk
 
-from core.farm import farm_enabled, farm_feed_offer, farm_land_offer, farm_time, load_farm_settings
+from core.farm import farm_enabled, farm_feed_offer, farm_land_offer, farm_time, load_farm_settings, waterable
 from core.manual import action_preview, order_shortages, steal_reason, trade_quantity
 from core.settings import BEIJING, FARM_MODES, CheckinError
 from ui.plots import PlotGrid, SeedGrid, status
@@ -28,15 +28,6 @@ SECTIONS = {
 def stamp(value):
     """输入 value 为 UTC 时间字符串，返回北京时间日期和时分，精度分钟；无时间则返回横杠。"""
     return datetime.fromtimestamp(farm_time(value), BEIJING).strftime("%m-%d %H:%M") if value else "—"
-
-
-def watered(p, now):
-    """输入 p 为地块、now 为服务器 Unix 秒数。输出是否仍可浇水的无单位标志。"""
-    return bool(
-        p["crop"]
-        and int(p["waterCount"]) < int(p["maxWaters"])
-        and (not p["matureUtc"] or farm_time(p["matureUtc"]) > now)
-    )
 
 
 class FarmPanel:
@@ -335,7 +326,7 @@ class FarmPanel:
         caption.grid(row=3, column=0, sticky="w", pady=px(4))
         picker = ttk.Combobox(body, values=tuple(crops), state="readonly", font=font(win))
         picker.grid(row=4, column=0, sticky="ew")
-        note = label(body, "先满足订单，再种空地。仅出售空地收成中未预留的部分。", 13, GREEN,
+        note = label(body, size=13, color=GREEN,
                      wraplength=px(306), justify="left")
         note.grid(row=5, column=0, sticky="w", pady=px(7))
         ttk.Separator(body).grid(row=6, column=0, sticky="ew", pady=px(10))
@@ -349,10 +340,8 @@ class FarmPanel:
                 toggle.grid()
             else:
                 toggle.grid_remove()
-            if orders and fill.get():
-                note.grid()
-            else:
-                note.grid_remove()
+            note.configure(text="托管期间自动为自家作物浇水。" + (
+                "先满足当前订单，再为下一批三单预留空地，只补种多余地块。" if orders and fill.get() else ""))
             if visible:
                 caption.configure(text="空地种植作物" if orders else "指定作物")
                 picker.configure(textvariable=spare if orders else crop)
@@ -387,13 +376,13 @@ class FarmPanel:
     def save_config(self, config, parent=None):
         """确认自动购种和出售范围后再启动，暂停时仍保留原配置。"""
         rules = self.s["rules"]
-        text = [FARM_MODES[config["mode"]]]
+        text = [FARM_MODES[config["mode"]], "每轮巡查自动为自家生长中的作物浇水。"]
         if config["mode"] == "orders":
             text.append("将逐单接受可完成的委托，按合计缺口种植，库存足够时自动交付。")
             code = config.get("spareCrop")
             if code:
                 name = next((c["name"] for c in rules["crops"] if c["code"] == code), code)
-                text.append(f"空地自动种植{name}，成熟后保留订单所需库存，出售其余空地收成并重种。")
+                text.append(f"为下一批三单预留空地，剩余地块种植{name}。仅出售补种收成中订单不需要的部分。")
         if config["mode"] != "off":
             text.append("种子不足时将自动购买可购种子。")
         if config["feed"]:
@@ -547,7 +536,7 @@ class FarmPanel:
             slots = [
                 int(p["slot"])
                 for p in self.s["plots"]
-                if (watered(p, now) if action == "Water" else status(p, now)[1] == GREEN)
+                if (waterable(p, now) if action == "Water" else status(p, now)[1] == GREEN)
             ]
         if not slots:
             self.tip.set("请选择地块，或检查是否有可操作的作物。")
