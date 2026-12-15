@@ -68,6 +68,38 @@ def sale_offer(catch):
     return dict(id=catch["id"], code=fish["code"], rarity=fish.get("rarity"), price=int(catch["price"]))
 
 
+def rod_offer(home):
+    """用站点规则生成本次升级报价。满级时不假设还存在下一档。"""
+    try:
+        level = int(home["rodLevel"])
+        rods = {int(r["level"]): r for r in home["rules"]["rods"]}
+        current = rods[level]
+        target = min((key for key in rods if key > level), default=None)
+        if target is None:
+            return None
+        rod = rods[target]
+        offer = dict(version=home["version"], level=level, name=current["name"], control=int(current["control"]),
+                     target=target, newName=rod["name"], newControl=int(rod["control"]),
+                     required=int(rod["requiredLevel"]), price=int(rod["price"]), balance=int(home["balance"]))
+        if offer["price"] >= 0 and offer["required"] >= 0:
+            return offer
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise CheckinError("鱼竿配置不完整，请刷新渔场。")
+
+
+def rod_blocker(home, offer):
+    if not offer:
+        return "鱼竿已满级。"
+    if not home["rules"]["enabled"] or home.get("session"):
+        return "渔场未开放或当前有未结束的垂钓。"
+    if int(home["level"]) < offer["required"]:
+        return f"垂钓等级达到 Lv. {offer['required']} 后可升级。"
+    if offer["balance"] < offer["price"]:
+        return f"还差 {offer['price'] - offer['balance']:,} 果果。"
+    return ""
+
+
 def protected_catch(home, config, catch):
     fish = catch["fish"]
     rarity = fish.get("rarity")
@@ -194,13 +226,15 @@ class Fishing:
         if current_account() != self.account:
             raise CheckinError("站点或令牌已变更，渔场操作已停止。")
 
-    def post(self, action, *, manual=False, **fields):
+    def post(self, action, *, manual=False, offer=None, **fields):
         if self.state.get("pending"):
             raise CheckinError("请先核对上一笔渔场操作。")
         check_catch_command(action, fields)
         body = json.dumps(dict(operationId=uuid4().hex, action=action, **fields),
                           ensure_ascii=False, separators=(",", ":"))
         self.state["pending"] = dict(action=action, body=body, manual=manual)
+        if offer is not None:
+            self.state["pending"]["offer"] = offer
         self.save()
         return self.submit()
 
@@ -217,7 +251,7 @@ class Fishing:
         if action == "Finish" and data and self.adjust_line(command, status, data):
             return None
         if status != 200 or not isinstance((data or {}).get("succeeded"), bool):
-            if status in (400, 413, 415) or (action == "Begin" and status in (401, 403)):
+            if status in (400, 413, 415) or (action in ("Begin", "UpgradeRod") and status in (401, 403)):
                 self.state.pop("pending")
                 self.save()
             raise CheckinError(self.api.reason(status, data) if status != 200 else "渔场回执不完整，待核对。")
@@ -449,13 +483,31 @@ class Fishing:
         now = datetime.fromtimestamp(monotonic() - self.clock, BEIJING)
         self.save(message, 0 if practice else check_delay(self.home, config, now, 30))
 
+    def upgrade(self, offer):
+        self.refresh()
+        fresh = rod_offer(self.home)
+        reason = rod_blocker(self.home, fresh)
+        if reason:
+            raise CheckinError(reason)
+        if fresh != offer:
+            raise CheckinError("鱼竿、规则或余额已变化，请重新确认升级。")
+        result = self.post("UpgradeRod", manual=True, offer=fresh, version=fresh["version"])
+        self.save(result.get("message") or f"鱼竿已升级为{fresh['newName']}。")
+
     def reconcile(self):
         """不重新抛竿。优先从本人未结束会话恢复，结算请求只原样重试。"""
         self.refresh()
         live = self.home.get("session") or {}
         pending = self.state.get("pending") or {}
         action = pending.get("action")
-        if action in ("Sell", "Lock", "Finish"):
+        if action == "UpgradeRod":
+            # 断线后可能已扣款。装备或报价有变化时只刷新，禁止按新条件购买下一档。
+            offer = pending.get("offer")
+            if not offer or rod_offer(self.home) != offer or rod_blocker(self.home, offer):
+                self.state.pop("pending")
+                self.save("装备或升级条件已变化，未再次提交。请核对当前鱼竿和余额。")
+                return
+        if action in ("Sell", "Lock", "Finish", "UpgradeRod"):
             command = json.loads(pending["body"])
             if command.get("action") != action:
                 raise CheckinError("待核对的渔场操作与原始请求不符。")
@@ -570,6 +622,8 @@ def operate_fishing(command, *, account=None, config=None, section="inventory", 
             job.reconcile()
         elif job.state.get("pending") or job.state.get("owned"):
             raise CheckinError("请先核对上一笔渔场操作。")
+        elif command == "fishing-upgrade":
+            job.upgrade(config)
         elif command == "fishing-sell":
             job.sell_selected(page, selected)
         elif command == "fishing-lock":

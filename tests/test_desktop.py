@@ -105,7 +105,7 @@ class DesktopTests(TestCase):
         balance = app.balance_badge
         self.assertIs(account.master.master, balance.master)
         self.assertEqual([item.cget("text") for item in app.tabs.features],
-                         ["定时签到", "历史补签", "果果农场", "果果渔场"])
+                         ["定时签到", "历史补签", "果果农场", "果果渔场", "消息中心"])
         for ratio, width, amount in ((1, 940, 123456789), (1.25, 940, 16255), (1.5, 1100, 9999)):
             with patch.object(dpi, "window_scale", return_value=ratio):
                 dpi.set_scale(root, ratio)
@@ -241,6 +241,49 @@ class DesktopTests(TestCase):
             self.assertTrue(any("耐心" in label for label in labels()))
         self.assertFalse(self.errors)
 
+    def test_rod_confirmation_and_cancel(self):
+        app, page = self.app, self.app.fishing
+        app.tabs.select(4)
+        data = fishing_example()
+        page.render("fishing-view",data)
+        self.assertEqual(page.upgrade.cget("state"), "disabled")
+        self.assertGreater(page.upgrade.cget("corner_radius"), 0)
+        data["snapshot"]["rules"]["rods"] = [dict(level=3,name="青竹竿",control=8),
+                                             dict(level=4,name="翠玉竿",control=16,price=200,requiredLevel=8)]
+        page.render("fishing-view",data)
+        page.upgrade.invoke()
+        self.assertEqual(page.rod_dialog.offer["price"],200)
+        page.rod_dialog.close()
+        app.invoke.assert_not_called()
+        page.show_upgrade().confirm.invoke()
+        self.assertEqual(app.invoke.call_args.args[0],"fishing-upgrade")
+        self.assertEqual(app.invoke.call_args.kwargs["config"]["target"],4)
+        data["snapshot"]["balance"]=100
+        page.render("fishing-view",data)
+        self.assertEqual(page.show_upgrade().confirm.cget("state"),"disabled")
+        page.clear()
+        self.assertIsNone(page.rod_dialog)
+
+    def test_message_tab_is_lazy_and_isolated_on_reset(self):
+        app, panel = self.app, self.app.messaging
+        with patch("ui.messaging.View") as engine, patch("ui.messaging.token_for",return_value=""):
+            app.tabs.select(5)
+            self.assertEqual(app.active_kind(),"messaging")
+            self.assertEqual(panel.start.cget("text"),"设置站点")
+            engine.assert_not_called()
+            panel.count(127)
+            self.assertIsNotNone(panel.badge)
+            panel.view=engine.return_value
+            panel.ready=True
+            panel.me={"userId":"old"}
+            app.tabs.select(1)
+            panel.view.send.assert_any_call("show", visible=False)
+            app.reset_account()
+            engine.return_value.close.assert_called_once()
+            self.assertIsNone(panel.view)
+            self.assertIsNone(panel.me)
+            self.assertEqual(panel.unread,0)
+
     def test_fishing_manual_sale_select_filter_and_confirm(self):
         app, panel = self.app, self.app.fishing
         app.tabs.select(4)
@@ -279,6 +322,7 @@ class DesktopTests(TestCase):
         panel.refilter()
         panel.toggle_all()
         self.assertEqual(set(panel.lock_buttons), {"2", "3", "4"})
+        self.assertTrue(all(b.cget("corner_radius") > 0 for b in panel.lock_buttons.values()))
         self.assertEqual(panel.lock_buttons["4"].cget("text"), "解锁")
         panel.lock_buttons["2"].invoke()
         app.invoke.assert_called_once_with("fishing-lock", account="mock", page=2, catch_id="catch2", locked=True)
@@ -296,7 +340,7 @@ class DesktopTests(TestCase):
             self.assertEqual(panel.checked_fish, {"catch3"})
             self.assertEqual(data["page"]["sellableValue"], 374)
         panel.render("fishing-view", fishing_example(active=True))
-        self.assertTrue(all(b.instate(["disabled"]) for b in panel.lock_buttons.values()))
+        self.assertTrue(all(b.cget("state") == "disabled" for b in panel.lock_buttons.values()))
         panel.render("fishing-view", fishing_example("history"))
         self.assertFalse(panel.lock_buttons)
         self.assertFalse(self.errors)

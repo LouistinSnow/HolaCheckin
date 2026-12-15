@@ -115,7 +115,7 @@ def main(argv=None):
         except (CheckinError, OSError, ValueError, KeyError, TypeError):
             return 1
         return 0 if info and info["asset"] else 2
-    if not argv or argv == ["--self-test"]:
+    if not argv or argv in (["--self-test"], ["--self-test", "--messages"]):
         from ui.dpi import enable_dpi
 
         enable_dpi()
@@ -124,7 +124,7 @@ def main(argv=None):
 
         launch_desktop()
         return 0
-    if argv == ["--self-test"]:
+    if argv in (["--self-test"], ["--self-test", "--messages"]):
         # 打包烟雾测试只加载资源和内存库，不读取站点、令牌或本地签到计划。
         import tkinter as tk
         from contextlib import closing
@@ -132,6 +132,8 @@ def main(argv=None):
         from ui.scenery import SCENES, Scene
         from core.releases import github_tls_context
         from core.settings import GUIDE_PATH, ICON_PATH
+        from ui.webhost import HERE, host_path
+        from ui.account_card import SKINS, WALLET, designs, resource
 
         github_tls_context()  # 在打包时就发现证书资源遗漏或损坏。
         with closing(open_db(":memory:")) as db:
@@ -146,8 +148,28 @@ def main(argv=None):
             scene.backdrop(600, 150)
             scene.destroy()
         root.update_idletasks()
+        if "--messages" in argv:
+            from ui.messaging import smoke_test
+            if not smoke_test(root):
+                root.destroy()
+                return 3
         root.destroy()
-        return 0 if GUIDE_PATH.is_file() and ICON_PATH.is_file() else 2
+        assets = [GUIDE_PATH, ICON_PATH, *(HERE / "messages" / name for name in
+                  ("index.html", "style.css", "common.js", "chat.js", "cards.js", "people.js", "extras.js",
+                   "appearance.js", "skins/artwork.js", "skins/bubbles.css", "skins/cards.css", "skins/portraits.css"))]
+        colors, faces, portraits = designs()
+        if not colors or not faces or not portraits:
+            return 2
+        assets.extend(WALLET / (key + ".webp") for key in colors)
+        # 校验单文件包中是否包含 WebP 解码器和各类装扮。
+        if any(resource(path) is None for path in (SKINS / "av-stag.webp", SKINS / "b-dragon.webp",
+                                                    SKINS / "c-tide.webp", WALLET / "faces.webp", WALLET / "c-tide.webp")):
+            return 2
+        if getattr(sys, "frozen", False):
+            assets.extend(host_path().with_name(name) for name in
+                          ("HolaView.exe", "Microsoft.Web.WebView2.WinForms.dll",
+                           "Microsoft.Web.WebView2.Core.dll", "WebView2Loader.dll"))
+        return 0 if all(item.is_file() for item in assets) else 2
     worker = argv[0] in {"_run", "_farm-run", "_fishing-run"}
     try:
         if worker:

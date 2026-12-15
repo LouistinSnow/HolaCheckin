@@ -18,6 +18,7 @@ class Lake(Scene):
         super().__init__(parent, "fishing", 184)
         self.home = None
         self.meter = None
+        self.info_width = px(260)
 
     def set_meter(self, meter):
         """收线期间临时显示本机估算，离开搏鱼阶段后恢复耐心条。"""
@@ -49,21 +50,25 @@ class Lake(Scene):
         w, h = self.winfo_width(), self.winfo_height()
         if w < 10 or h < 10:
             return
-        super().draw(event)
         home = self.home
+        if home:
+            rules = home["rules"]
+            rod = next((r["name"] for r in rules["rods"] if int(r["level"]) == int(home["rodLevel"])), "鱼竿")
+            exp = f"{home['experience']} / {home['nextExperience']}" if home["nextExperience"] is not None else "已满级"
+            info = f"{rod}  Lv. {home['rodLevel']}     ·     经验  {exp}"
+            info = fit(info, font(self), min(px(330), w//3))
+            self.info_width = font(self).measure(info)
+        # 为升级按钮保留实色背景，避免圆角处露出深色方块。
+        super().draw(event, reserve=self.info_width + px(150) if home else 0)
         x = px(26)
         self.create_text(x, h*.22, anchor="w", text="果果渔场", fill=PAPER, font=font(self, 26, True))
         if not home:
             self.create_text(x, h*.56, anchor="w", text="选择目标鱼，自动匹配钓点和鱼饵",
                              fill="#ceede8", font=font(self, 15))
             return
-        rules = home["rules"]
-        rod = next((r["name"] for r in rules["rods"] if int(r["level"]) == int(home["rodLevel"])), "鱼竿")
         level = "Lv. " + str(home["level"])
         self.create_text(x+px(120), h*.23, anchor="w", text=level, font=font(self, 16, True), fill="#ffe2a4")
-        exp = f"{home['experience']} / {home['nextExperience']}" if home["nextExperience"] is not None else "已满级"
-        info = f"{rod}  Lv. {home['rodLevel']}     ·     经验  {exp}"
-        self.create_text(x, h*.45, anchor="w", text=fit(info, font(self), min(px(330), w//3)),
+        self.create_text(x, h*.45, anchor="w", text=info,
                          font=font(self), fill="#c9e5e4")
         length = min(px(290), int(w * .31))
         if self.meter:

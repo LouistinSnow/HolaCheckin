@@ -1,0 +1,107 @@
+/* Hola 网页装扮样式，已移除站点资源路径。 */
+.portrait-frame{border-radius:inherit;isolation:isolate;width:100%;height:100%;display:block;position:relative;overflow:hidden}
+.portrait-frame .portrait-fx{pointer-events:none;width:100%;max-width:none;height:100%;display:none;position:absolute;inset:0}
+.portrait-mote,.portrait-trace{opacity:0}
+.portrait-frame{--mote-motion:portrait-drift}
+.portrait-frame[data-finish=rare]{--mote-duration:.87s}
+.portrait-frame[data-effect=constellation]{--mote-motion:portrait-star}
+.portrait-frame[data-effect=ember]{--mote-motion:portrait-ember}
+.portrait-frame[data-effect=tide]{--mote-motion:portrait-rise}
+.portrait-frame[data-effect=orbit]{--mote-motion:portrait-orbit}
+.portrait-frame[data-effect=ripple]{--mote-motion:portrait-ring}
+.portrait-frame[data-effect=sway]{--mote-motion:portrait-sway}
+.mote-1{--delay:.13s}
+.mote-2{--delay:.29s}
+@media (prefers-reduced-motion:no-preference){.portrait-frame[data-play-on-view]{--mote-duration:1.45s;--mote-easing:ease-in-out}
+.portrait-frame[data-play-on-view] .portrait-mote{fill-opacity:1;stroke:var(--scene-foreground);stroke-width:2px;stroke-linejoin:round;filter:drop-shadow(0 1px 1px color-mix(in srgb, var(--sky-midnight) 75%, transparent));scale:1.5}
+.portrait-frame[data-play-on-view] .profile-portrait{will-change:transform;border-radius:0}
+.portrait-frame[data-play-on-view][data-play-fx] .profile-portrait{animation:1.5s ease-in-out portrait-greet}
+:is(.portrait-frame:hover,button:focus-visible,a:focus-visible,[data-play-fx]) .portrait-fx{display:block}
+.portrait-frame[data-play-on-view]:not([data-play-fx]) .portrait-fx{display:none}
+:is(.portrait-frame:hover,button:focus-visible,a:focus-visible,[data-play-fx]) .portrait-mote{animation:var(--mote-motion) var(--mote-duration,1.45s) var(--mote-easing,var(--panel-transition-easing)) var(--delay,0s) both}
+:is(.portrait-frame:hover,button:focus-visible,a:focus-visible,[data-play-fx]) .portrait-trace{stroke-dasharray:1;animation:1.65s ease-out both portrait-trace}
+}
+@keyframes portrait-greet{0%,to{rotate:0deg;scale:1}
+32%{rotate:-4deg}
+38%{scale:1.1}
+65%{rotate:1.8deg}
+}
+@keyframes portrait-trace{0%{opacity:0;stroke-dashoffset:1px}
+30%{opacity:.95}
+72%{opacity:.85;stroke-dashoffset:0}
+to{opacity:0;stroke-dashoffset:0}
+}
+@keyframes portrait-star{0%,to{opacity:0;transform:scale(.3)rotate(-18deg)}
+45%{opacity:1;transform:scale(1.35)rotate(10deg)}
+}
+@keyframes portrait-ember{0%{opacity:0;transform:translate(-7px,18px)rotate(-35deg)}
+35%{opacity:1}
+to{opacity:0;transform:translate(5px,-14px)rotate(24deg)}
+}
+@keyframes portrait-rise{0%{opacity:0;transform:translateY(15px)scale(.5)}
+40%{opacity:1}
+to{opacity:0;transform:translate(3px,-14px)scale(1.1)}
+}
+@keyframes portrait-orbit{0%{opacity:0;transform:rotate(-28deg)translate(-7px)}
+50%{opacity:1}
+to{opacity:0;transform:rotate(35deg)translate(9px)}
+}
+@keyframes portrait-ring{0%{opacity:0;transform:scale(.3)}
+35%{opacity:1}
+to{opacity:0;transform:scale(1.7)}
+}
+@keyframes portrait-sway{0%,to{opacity:0;transform:rotate(-28deg)}
+45%{opacity:1;transform:translateY(-3px)rotate(18deg)}
+}
+@keyframes portrait-drift{0%{opacity:0;transform:translate(3px,-8px)rotate(-20deg)}
+40%{opacity:1}
+to{opacity:0;transform:translate(-5px,11px)rotate(28deg)}
+}
+
+.collectible-performance{--fx-edge:var(--chart-5);--fx-color:var(--sky-sunlight);--fx-light:var(--scene-foreground);--fx-duration:2.35s;pointer-events:none}
+.collectible-performance[data-show=av-phoenix]{--fx-edge:var(--red-packet);--fx-flight:fx-feather}
+.collectible-performance[data-show=av-leviathan]{--fx-edge:var(--presence-meeting);--fx-color:var(--brand-lavender);--fx-flight:fx-bubble}
+.collectible-performance:is([data-show=av-stag],[data-show=c-orrery]){--fx-duration:2.95s}
+.fx-edge{stop-color:var(--fx-edge)}
+.fx-light{stop-color:var(--fx-light)}
+.fx-color{stop-color:var(--fx-color)}
+.fx-wake,.fx-trail,.fx-spark,.fx-crown,.fx-ring{opacity:0}
+.fx-trail{stroke-dasharray:1}
+.fx-spark{transform-origin:0 0}
+@media (prefers-reduced-motion:no-preference){:is(.portrait-frame:hover,button:focus-visible .portrait-frame,a:focus-visible .portrait-frame,[data-play-fx]) .collectible-performance{--fx-trace:fx-trace;--fx-wash:fx-wash;--fx-scatter:var(--fx-flight,fx-scatter);--fx-final:fx-final;--fx-orbit:fx-orbit}
+.fx-trail{animation:var(--fx-trace,none) var(--fx-duration) cubic-bezier(.22,.66,.24,1) both}
+.fx-trail.fx-echo{animation-delay:.21s}
+.fx-trail.fx-halo{stroke-opacity:.22}
+.fx-wake{animation:var(--fx-wash,none) var(--fx-duration) ease-out both}
+.fx-spark{animation:var(--fx-scatter,none) 1.35s ease-out both}
+.fx-crown{animation:var(--fx-final,none) 1.3s 1.54s ease-in-out both}
+.fx-ring{animation:var(--fx-orbit,none) 1.65s 1.2s var(--panel-transition-easing) both}
+}
+@keyframes fx-trace{0%{stroke-dashoffset:1px;opacity:0}
+13%{opacity:1}
+58%{stroke-dashoffset:0;opacity:1}
+80%{opacity:.65}
+to{stroke-dashoffset:-.15px;opacity:0}
+}
+@keyframes fx-wash{0%,to{opacity:0}
+36%{opacity:.45}
+65%{opacity:.16}
+}
+@keyframes fx-scatter{0%,to{opacity:0;transform:scale(.25)}
+44%{opacity:1;transform:scale(1.4)rotate(15deg)}
+}
+@keyframes fx-feather{0%{opacity:0;transform:translate(-5px,8px)rotate(-22deg)}
+34%{opacity:1}
+to{opacity:0;transform:translate(4px,-9px)rotate(20deg)}
+}
+@keyframes fx-bubble{0%{opacity:0;transform:translateY(10px)scale(.4)}
+30%{opacity:1}
+to{opacity:0;transform:translate(2px,-11px)scale(1.3)}
+}
+@keyframes fx-final{0%,to{opacity:0;transform:scale(.25)rotate(-15deg)}
+40%{opacity:1;transform:scale(1.15)rotate(0)}
+}
+@keyframes fx-orbit{0%{opacity:0;transform:scale(.6)rotate(-30deg)}
+38%{opacity:.94}
+to{opacity:0;transform:scale(1.5)rotate(38deg)}
+}

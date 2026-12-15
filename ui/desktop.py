@@ -49,6 +49,7 @@ from ui.dpi import font, on_scale, px, resize_window
 from ui.notices import NoticeBar, show_details
 from ui.farm import FarmPanel
 from ui.fishing import FishingPanel
+from ui.messaging import MessagePanel
 from ui.scenery import PageBanner
 from ui.wallet import WalletPage
 from ui.theme import (
@@ -181,10 +182,10 @@ class Desktop(WalletPage):
         body = tk.Frame(root, bg=BG)
         on_scale(body, lambda: body.configure(padx=px(18)))
         body.pack(fill="both", expand=True, pady=(12, 0))
-        self.tabs = Navigation(features, body, ["定时签到", "历史补签", "果果农场", "果果账户", "果果渔场"],
+        self.tabs = Navigation(features, body, ["定时签到", "历史补签", "果果农场", "果果账户", "果果渔场", "消息中心"],
                                self.on_tab, pinned={3: account})
-        normal, makeup, farm, fruit, fishing = self.tabs.pages
-        self.tab_kinds = dict(zip(map(str, self.tabs.pages), ("normal", "makeup", "farm", "fruit", "fishing")))
+        normal, makeup, farm, fruit, fishing, messaging = self.tabs.pages
+        self.tab_kinds = dict(zip(map(str, self.tabs.pages), ("normal", "makeup", "farm", "fruit", "fishing", "messaging")))
         selected = get_option("DraftSlots", ",".join(SLOT_NAME)).split(",")
         self.normal_slots = {slot: tk.BooleanVar(root, slot in selected) for slot in SLOT_NAME}
         self.normal_switches = {}
@@ -201,6 +202,7 @@ class Desktop(WalletPage):
         self.add_fruit_page(wallet)
         self.farm = FarmPanel(self, farm)
         self.fishing = FishingPanel(self, fishing)
+        self.messaging = MessagePanel(self, messaging)
         self.updater = UpdatePanel(self, banner)
         self.version_btn.configure(textvariable=self.updater.status, command=self.updater.details)
         self.refresh()
@@ -230,6 +232,7 @@ class Desktop(WalletPage):
     def on_tab(self):
         """切换页面时按需加载农场和最近账单状态。无输入，无返回值。"""
         self.notice.set("")
+        self.messaging.set_visible(self.active_kind() == "messaging")
         if self.active_kind() == "farm" and not self.farm.data and self.origin and token_for(self.origin):
             self.farm.refresh()
         elif self.active_kind() == "fishing":
@@ -669,7 +672,7 @@ class Desktop(WalletPage):
 
     def close(self, install=False):
         """输入 install 为是否确认重启安装标志。等待写操作结束再退出，无返回值。"""
-        if self.busy or self.poll_future and not self.poll_future.done():
+        if self.busy or self.messaging.writing or self.poll_future and not self.poll_future.done():
             self.notice.set("正在完成当前操作，完成后将自动关闭。")
             self.root.after(250, self.close, install)
             self.closing = True
@@ -683,6 +686,7 @@ class Desktop(WalletPage):
             self.root.after_cancel(timer)
         self.paint_jobs.clear()
         self.closing = True
+        self.messaging.clear()
         self.executor.shutdown(wait=False)
         self.read_executor.shutdown(wait=False, cancel_futures=True)
         # 一并取消控件库的缩放及主题计时器，避免窗口销毁后仍回调旧控件。
@@ -887,6 +891,7 @@ class Desktop(WalletPage):
         if self.busy or getattr(self, "closing", False):
             return
         self.update_fruit_buttons()
+        self.messaging.tick()
         if self.active_kind() == "farm" and self.farm.tick():
             return
         if self.active_kind() == "fishing":
@@ -1130,7 +1135,9 @@ class Desktop(WalletPage):
             return
         token = simpledialog.askstring(
             "设置令牌",
-            "请输入 Hola 个人令牌。签到需要 checkin，果果账户需要 fruit，农场需要 farm，渔场托管需要 fishing 读写权限。",
+            "签到、账户、农场和渔场分别使用 checkin、fruit、farm、fishing。\n"
+            "消息中心使用 chat 读写，通知与装扮使用 notice、shop。\n"
+            "建议授予 profile 读取权限，用于核对通讯录身份和区分本人消息。",
             show="●",
             parent=self.root,
         )
@@ -1174,10 +1181,12 @@ class Desktop(WalletPage):
         self.clear_fruit_view()
         self.farm.clear()
         self.fishing.clear()
+        self.messaging.clear()
         self.current_makeup = None
         self.draw_rows([], None)
         self.refresh()
         self.load_startup_wallet()
+        self.messaging.set_visible(self.active_kind() == "messaging")
         if self.active_kind() == "fruit":
             self.load_profile()
         elif self.active_kind() == "fishing":

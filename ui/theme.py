@@ -291,7 +291,8 @@ class Navigation:
             (14, 2, 2, True), (12, 0, 0, True), (10, 0, 0, True),
         ):
             for button, name in self.feature_names.items():
-                button.configure(text=name[-2:] if short else name, padx=inside,
+                compact = "消息" if name == "消息中心" else name[-2:]
+                button.configure(text=compact if short else name, padx=inside,
                                  font=font(button, size, button is selected))
             if sum(button.winfo_reqwidth() + 2 * outside for button in self.features) <= width:
                 break

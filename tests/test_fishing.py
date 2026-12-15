@@ -159,6 +159,10 @@ class MockSite:
             self.home["session"] = None
         elif action == "Sell":
             assert cmd["id"] in ("catch0", "catch2", "catch3")
+        elif action == "UpgradeRod":
+            offer = f.rod_offer(self.home)
+            self.home["rodLevel"] = offer["target"]
+            self.home["balance"] -= offer["price"]
         elif action == "Lock":
             assert isinstance(cmd["locked"], bool)
             item = next(c for c in self.inventory["items"] if c["id"] == cmd["id"])
@@ -203,6 +207,55 @@ class FishingTests(TestCase):
     @property
     def actions(self):
         return [call["action"] for call in self.site.commands]
+
+    def quote_upgrade(self):
+        self.site.home["rules"]["rods"] = [
+            dict(level="4", name="碧海竿", price="800", requiredLevel="8", control=29),
+            dict(level=3, name="青竹竿", price=0, requiredLevel=1, control="12"),
+        ]
+        return f.rod_offer(self.site.home)
+
+    def test_upgrade_one_tier_and_maximum(self):
+        offer = self.quote_upgrade()
+        self.assertEqual((offer["newControl"], offer["price"]), (29, 800))
+        operate("fishing-upgrade", account=self.account, config=offer)
+        self.assertEqual(self.actions, ["UpgradeRod"])
+        self.assertEqual(self.site.home["balance"], 15455)
+        self.assertIsNone(f.rod_offer(self.site.home))
+        self.assertNotIn("offer", self.site.commands[0])
+        with self.assertRaisesRegex(CheckinError, "满级"):
+            operate("fishing-upgrade", account=self.account, config=offer)
+
+    def test_upgrade_rejects_stale_quote_and_unavailable_home(self):
+        for change in (dict(balance=150), dict(level=7), dict(balance=18000), dict(session={"id":"x"}),
+                       dict(rodLevel=4), dict(version=4)):
+            self.site.home = home()
+            offer = self.quote_upgrade()
+            self.site.home.update(change)
+            with self.assertRaises(CheckinError):
+                operate("fishing-upgrade", account=self.account, config=offer)
+        self.site.home = home()
+        offer = self.quote_upgrade()
+        self.site.home["rules"]["rods"][0]["price"] = 801
+        with self.assertRaises(CheckinError):
+            operate("fishing-upgrade", account=self.account, config=offer)
+        self.prefs[f.ACTIVE] = self.account
+        with self.assertRaisesRegex(CheckinError, "暂停"):
+            operate("fishing-upgrade", account=self.account, config=f.rod_offer(self.site.home))
+        self.assertFalse(self.actions)
+
+    def test_upgrade_lost_receipt_never_buys_another_tier(self):
+        offer = self.quote_upgrade()
+        self.site.home["rules"]["rods"].append(dict(level=5, name="月光竿", price=1000, requiredLevel=8, control=33))
+        self.site.lost = "UpgradeRod"
+        with self.assertRaisesRegex(CheckinError, "lost"):
+            operate("fishing-upgrade", account=self.account, config=offer)
+        self.assertEqual(f.fishing_status(self.account)["pending"], "UpgradeRod")
+        with self.assertRaisesRegex(CheckinError, "核对"):
+            operate("fishing-upgrade", account=self.account, config=offer)
+        operate("fishing-reconcile", account=self.account)
+        self.assertEqual(self.actions, ["UpgradeRod"])
+        self.assertFalse(f.fishing_status(self.account)["pending"])
 
     def test_matches_temperament_before_cost_then_gifts_and_special_spot(self):
         h = self.site.home

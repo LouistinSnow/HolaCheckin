@@ -116,8 +116,6 @@ class FishingLog:
         def scale():
             style = ttk.Style(box)
             style.configure("Fish.Treeview", rowheight=px(51), indent=0)
-            style.configure("Fish.TButton", font=font(box, 13), padding=0, background="#ebf2ef", foreground=GREEN)
-            style.configure("Fish.Picked.TButton", font=font(box, 13, True), padding=0)
             style.configure("Guide.Horizontal.TProgressbar", background=GREEN, troughcolor=BG,
                             borderwidth=0, thickness=px(7), lightcolor=GREEN, darkcolor=GREEN)
             self.progress.configure(length=px(104))
@@ -246,14 +244,16 @@ class FishingLog:
                 self.log_rows[key] = item
                 tags = ["stripe"] if len(self.log_rows) % 2 == 0 else []
                 if section == "inventory":
-                    self.draw_catch(key)
                     if can_lock_catch(item):
-                        button = ttk.Button(self.tree, text="解锁" if item["locked"] else "锁定",
-                                            style="Fish.Picked.TButton" if item["locked"] else "Fish.TButton",
-                                            cursor="hand2",
-                                            command=lambda c=item: self.toggle_lock(c))
+                        locked = item["locked"]
+                        button = Action(self.tree, "解锁" if locked else "锁定", lambda c=item: self.toggle_lock(c),
+                                        primary=locked, width=54)
+                        button.configure(height=29, corner_radius=11, border_width=0, text_color=GREEN,
+                                         fg_color="#c6efdc" if locked else "#ebf2ef",
+                                         hover_color="#abe4cd" if locked else "#d3efe2")
                         button.bind("<MouseWheel>", lambda e: self.tree.yview_scroll(-int(e.delta / 120) * 3, "units"))
                         self.lock_buttons[key] = button
+                    self.draw_catch(key)
                     continue
                 if section == "collection":
                     fish = item["fish"]
@@ -302,6 +302,8 @@ class FishingLog:
         state = "已选中" if checked else "可出售" if selectable else "已锁定" if item.get("locked") else "不可售"
         values = (f"{fish.get('rarity') or '未知'}  ·  {item['weightGrams']} g", f"{item['price']} 果果", state)
         tags = ["marked"] if checked else ["stripe"] if int(key) % 2 else []
+        if key in self.lock_buttons:
+            self.lock_buttons[key].configure(bg_color=MINT if checked else "#f7faf9" if tags else PAPER)
         if not selectable:
             tags.append("dim")
         icon = self.icon(fish, checked if selectable else None)
@@ -325,7 +327,9 @@ class FishingLog:
                 continue
             x, y, width, height = bounds
             size = min(px(54), width - px(6))
-            button.place(x=x + (width - size) // 2, y=y + (height - px(29)) // 2, width=size, height=px(29))
+            # bbox 已按当前显示器换算，直接按 Treeview 的像素定位。
+            tk.Place.place_configure(button, x=x + (width - size) // 2, y=y + (height - px(29)) // 2,
+                                     width=size, height=px(29))
 
     def toggle_lock(self, catch):
         if self.can_manage_inventory() and can_lock_catch(catch):

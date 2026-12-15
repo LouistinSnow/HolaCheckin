@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from core.angling import bait_options, recommend, targets, timestamp
-from core.fishing import current_account, fishing_status, save_options, strategy, today, totals_for
+from core.fishing import current_account, fishing_status, rod_offer, save_options, strategy, today, totals_for
 from core.fishing_plans import active_plans, default_protected, hours, rarities, validate_options
 from core.operations import operate
 from core.settings import BEIJING, CheckinError, token_for
@@ -15,7 +15,8 @@ from ui.fishing_art import Lake
 from ui.fishing_dialogs import PlanDialog, ProtectionDialog, plan_summary
 from ui.fishing_log import FishingLog
 from ui.notices import fit, show_details
-from ui.theme import BG, GOLD, GREEN, INK, MINT, PAPER, SUB, label, panel, toggle_switch
+from ui.rod import RodDialog
+from ui.theme import Action, BG, GOLD, GREEN, INK, MINT, PAPER, SUB, label, panel, toggle_switch
 
 
 class FishingPanel(FishingLog):
@@ -23,6 +24,11 @@ class FishingPanel(FishingLog):
         self.app, self.root, self.parent = app, app.root, parent
         self.lake = Lake(parent)
         self.lake.pack(fill="x", pady=(0, 12))
+        self.rod_dialog = None
+        self.upgrade = Action(self.lake, "升级鱼竿", self.show_upgrade, primary=True, width=106)
+        self.upgrade.configure(height=30, corner_radius=12, fg_color="#ffe4a7", text_color="#483616",
+                               text_color_disabled="#846833", hover_color="#fff1cc", bg_color=self.lake.base)
+        self.lake.bind("<Configure>", lambda _: self.position_upgrade(), add="+")
         parent.bind("<Configure>", self.resize)
         body = tk.Frame(parent, bg=BG)
         body.pack(fill="both", expand=True)
@@ -104,6 +110,8 @@ class FishingPanel(FishingLog):
         self.practice.grid(row=9, column=1, sticky="sew", padx=(6, 0))
 
     def clear(self):
+        if self.rod_dialog:
+            self.rod_dialog.close()
         self.data = self.choice = self.future = None
         self.offline_account = None
         self.section, self.page, self.pages = "inventory", 1, 1
@@ -133,6 +141,23 @@ class FishingPanel(FishingLog):
 
     def server_now(self):
         return today(self.data["snapshot"]) + timedelta(seconds=monotonic() - self.snapshot_at)
+
+    def show_upgrade(self):
+        if not self.data or self.app.busy or self.future or self.rod_dialog:
+            return
+        try:
+            offer = rod_offer(self.data["snapshot"])
+        except CheckinError as exc:
+            self.app.notice.set(str(exc))
+            return
+        if offer:
+            self.rod_dialog = RodDialog(self, offer)
+            return self.rod_dialog
+
+    def position_upgrade(self):
+        if self.data:
+            # 画布上的文字宽度已经是实际像素，避免再次按 DPI 缩放。
+            tk.Place.place_configure(self.upgrade, x=px(44)+self.lake.info_width, rely=.45, anchor="w")
 
     def show_plans(self, selected=None, add=False):
         if self.data and not self.future and not self.app.busy:
@@ -206,7 +231,7 @@ class FishingPanel(FishingLog):
         if command == "fishing-sell":
             self.checked_fish.clear()
             self.draw_log()
-        if command in ("fishing-lock", "fishing-sell"):
+        if command in ("fishing-lock", "fishing-sell", "fishing-upgrade", "fishing-reconcile"):
             self.refresh()
         self.update_buttons()
 
@@ -344,6 +369,16 @@ class FishingPanel(FishingLog):
         pending = data.get("pending") and not active
         configured = bool(token_for(self.app.origin))
         enabled = not self.app.busy and not self.future
+        if data:
+            try:
+                full = rod_offer(data["snapshot"]) is None
+            except CheckinError:
+                full = False
+            self.upgrade.configure(text="鱼竿已满级" if full else "↑  升级鱼竿",
+                                   state="normal" if enabled and not full else "disabled")
+            self.position_upgrade()
+        else:
+            self.upgrade.place_forget()
         editable = bool(self.data and enabled and not active and not pending)
         available = self.choice and self.data["snapshot"]["rules"]["enabled"] and not self.data["snapshot"]["session"]
         if available:
@@ -426,6 +461,7 @@ class FishingPanel(FishingLog):
             detail = {
                 "Sell": "将按原编号核对出售这尾鱼的请求。",
                 "Lock": "将按原编号核对这尾鱼的锁定或解锁请求，不会出售渔获。",
+                "UpgradeRod": "核对鱼竿与余额。条件未变时按原编号重试已确认的升级，可能扣除原报价的果果。",
             }.get(d["pending"], "核对原请求，完成或撤销本机这竿，不会重新抛竿。")
             if self.app.dialog.askyesno("核对上次操作", detail, parent=self.root):
                 self.app.invoke("fishing-reconcile", account=d["account"])
@@ -498,7 +534,7 @@ class FishingPanel(FishingLog):
         show_details(self.root, "钓鱼托管详情", "\n\n".join(filter(None, lines)))
 
     def tick(self):
-        if self.future or not self.data:
+        if self.future or not self.data or self.rod_dialog:
             return
         d = self.data
         self.show_live_plan()

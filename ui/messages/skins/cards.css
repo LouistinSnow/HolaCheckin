@@ -1,0 +1,155 @@
+/* Hola 网页装扮样式，已移除站点资源路径。 */
+@property --foil-edge{syntax:"<color>";inherits:true;initial-value:#0000}
+@property --foil-light{syntax:"<color>";inherits:true;initial-value:#0000}
+@property --chip-etch{syntax:"<color>";inherits:true;initial-value:#0000}
+@property --chip-face{syntax:"<color>";inherits:true;initial-value:#0000}
+@property --chip-tint{syntax:"<color>";inherits:true;initial-value:#0000}
+@property --engraving{syntax:"<color>";inherits:true;initial-value:#0000}
+.wallet-card-surface{--card-gutter:6.2%;--foil-edge:var(--skin-metal);--foil-light:var(--scene-foreground);--engraving:var(--skin-metal);--chip-face:color-mix(in oklab, var(--sky-sunlight) 64%, var(--scene-foreground));--chip-tint:var(--chart-5);--chip-etch:color-mix(in oklab, var(--chart-5) 71%, var(--sky-midnight));--card-contact-shadow:0 1px 0 color-mix(in srgb,var(--skin-ink) 34%,transparent), 0 2px 3px -2px var(--card-shadow-color), 0 8px 15px -12px color-mix(in srgb,var(--sky-midnight) 48%,transparent);isolation:isolate;border-radius:var(--wallet-card-radius);background-color:var(--skin-ground);color:var(--skin-ink);box-shadow:var(--card-contact-shadow);position:relative;overflow:hidden}
+.wallet-card-surface[data-card-skin=default]{--skin-ground:color-mix(in srgb,var(--secondary) 68%,var(--chart-4));--skin-ink:var(--secondary-foreground);--skin-metal:color-mix(in srgb,var(--primary) 55%,var(--secondary));--foil-edge:color-mix(in srgb,var(--chart-5) 65%,var(--brand-peach));--foil-light:var(--primary-foreground)}
+.dark .wallet-card-surface[data-card-skin=default]{--skin-ground:color-mix(in srgb,var(--secondary) 90%,var(--chart-4));--skin-metal:color-mix(in srgb,var(--primary) 67%,var(--secondary));--foil-edge:var(--brand-peach);--foil-light:var(--secondary-foreground)}
+.fruit-card-finish{z-index:1;pointer-events:none;border-radius:inherit;box-shadow:inset 0 1px 0 color-mix(in srgb,var(--scene-foreground) 65%,transparent), inset 0 -1.5px 0 color-mix(in srgb,var(--sky-midnight) 27%,transparent);background:linear-gradient(141deg,color-mix(in srgb,var(--scene-foreground) 10%,transparent),transparent 34%);position:absolute;inset:0;overflow:hidden}
+.wallet-card-surface[data-card-skin=default] .fruit-card-finish:before{content:"";opacity:.15;background:repeating-linear-gradient(112deg,transparent 0 3px,var(--engraving) 3px 3.5px);position:absolute;inset:0;-webkit-mask-image:linear-gradient(112deg,#0000 38%,#000 95%);mask-image:linear-gradient(112deg,#0000 38%,#000 95%)}
+.fruit-card-light{position:absolute;inset:-32% -38%}
+.card-lustre-wash{opacity:.22;background:linear-gradient(116deg,transparent 29%,color-mix(in srgb,var(--scene-foreground) 45%,transparent) 41%, color-mix(in srgb,var(--scene-foreground) 78%,transparent) 47%,transparent 57%);height:100%;display:block}
+.fruit-foil-sweep{opacity:0;background:linear-gradient(112deg,transparent 36%,color-mix(in srgb,var(--foil-light) 28%,transparent) 47%, color-mix(in srgb,var(--foil-edge) 21%,transparent) 51%,transparent 65%);position:absolute;inset:-25% 0}
+.fruit-card-inlay{pointer-events:none;width:42%;height:100%;position:absolute;inset:0 0 0 auto}
+.fruit-card-inlay path{vector-effect:non-scaling-stroke}
+.fruit-inlay-shade{stop-color:var(--engraving)}
+.fruit-inlay-flash{stop-color:var(--foil-light)}
+.fruit-inlay-vein{stroke:var(--chip-etch);stroke-width:1px;opacity:.58}
+.fruit-inlay-vein-light{stroke:var(--foil-light);stroke-width:1px;opacity:.65}
+.fruit-inlay-reflection{opacity:.65}
+.fruit-card-inlay-line{stroke:var(--engraving);stroke-width:.8px;opacity:.65}
+.fruit-card-inlay-edge{stroke:var(--foil-edge);stroke-width:1.4px}
+.fruit-card-inlay-glint{stroke:var(--foil-light);stroke-width:2px;stroke-dasharray:14 120;stroke-linecap:round;opacity:0}
+.fruit-card-brand{z-index:2;inset:8% auto auto var(--card-gutter);white-space:nowrap;max-width:70%;height:9%;color:var(--skin-ink);align-items:center;gap:1.25cqi;display:inline-flex;position:absolute}
+.card-brand-mark{flex:none;width:auto;height:100%;display:block}
+.fruit-card-brand b{font:720 5cqi/1 var(--font-wordmark);letter-spacing:-.055em}
+.fruit-card-product{border-inline-start:1px solid color-mix(in srgb,currentColor 35%,transparent);letter-spacing:.045em;margin-inline-start:.6cqi;padding-inline-start:1.65cqi;font-size:2.65cqi;font-weight:550;line-height:1.05}
+.fruit-card-hardware{z-index:2;pointer-events:none;width:14.4%;color:var(--skin-ink);align-items:center;gap:9%;display:flex;position:absolute;top:6.4%;right:5.8%}
+.fruit-card-chip{aspect-ratio:54/40;background-color:var(--chip-face);background-image:linear-gradient(127deg,var(--scene-foreground),transparent 25%,color-mix(in oklab,var(--chip-tint) 64%,transparent) 46%, var(--chip-face) 61%,color-mix(in srgb,var(--scene-foreground) 88%,transparent) 76%,var(--chip-tint)), repeating-linear-gradient(5deg,transparent 0 1.1px,color-mix(in srgb,var(--chip-etch) 22%,transparent) 1.2px 1.7px);box-shadow:inset 0 .85px 1.25px color-mix(in srgb,var(--sky-midnight) 52%,transparent), inset 0 -.6px 0 color-mix(in srgb,var(--scene-foreground) 84%,transparent), 0 .6px 0 color-mix(in srgb,var(--scene-foreground) 53%,transparent);border-radius:13%/18%;flex:0 0 65%;display:block;position:relative;overflow:hidden}
+.fruit-card-chip svg{width:100%;height:100%;display:block;position:relative}
+.fruit-card-chip rect{fill:var(--chip-face);fill-opacity:.1;stroke:var(--chip-etch);stroke-opacity:.46;stroke-width:.65px}
+.fruit-card-chip svg>path{fill:none;stroke:var(--chip-etch);stroke-width:.84px;stroke-linejoin:round}
+.fruit-card-chip .chip-pads{opacity:.16}
+.fruit-card-chip svg>.chip-cut-highlight{stroke:var(--scene-foreground);stroke-width:.87px;opacity:.82}
+.chip-metal-reflection{background:linear-gradient(115deg,transparent 28%,color-mix(in srgb,var(--scene-foreground) 65%,transparent) 47%,transparent 65%);position:absolute;inset:-15% -45%}
+.fruit-chip-light{background:linear-gradient(110deg,transparent 20%,color-mix(in srgb,var(--scene-foreground) 76%,transparent) 50%,transparent 80%);position:absolute;inset:0;transform:translate(-115%)}
+.fruit-card-contactless{opacity:.82;stroke-width:1.55px;flex:0 0 25%;width:25%;height:auto}
+.wallet-card-surface:is([data-card-skin=c-iris],[data-card-skin=c-tide],[data-card-skin=c-rain]){--chip-face:color-mix(in oklab,var(--brand-lavender) 42%,var(--scene-foreground));--chip-tint:color-mix(in oklab,var(--sky-twilight) 40%,var(--chart-5))}
+@media (prefers-reduced-motion:no-preference){.wallet-card-surface{transition-property:color,background-color,border-color,outline-color,box-shadow,--foil-edge,--foil-light,--engraving;transition-duration:var(--theme-transition-duration);transition-timing-function:var(--theme-transition-easing)}
+.fruit-card-chip{transition-property:--chip-face,--chip-tint,--chip-etch,box-shadow;transition-duration:var(--theme-transition-duration);transition-timing-function:var(--theme-transition-easing)}
+.wallet-card-surface :is(.fruit-card-brand,.fruit-card-hardware,.sample-title,.card-artwork,.card-art-metal,.fruit-card-contactless){transition-property:color;transition-duration:var(--theme-transition-duration);transition-timing-function:var(--theme-transition-easing)}
+}
+@media (prefers-reduced-motion:reduce){.fruit-foil-sweep,.fruit-chip-light,.fruit-card-inlay-glint{display:none}
+}
+[data-card-skin]{--skin-ground:var(--secondary);--skin-ink:var(--sky-midnight);--skin-metal:var(--chart-5);--skin-print:none}
+[data-card-skin=c-orrery]{--skin-ground:var(--sky-midnight);--skin-ink:var(--scene-foreground);--skin-metal:var(--sky-sunlight);--skin-print:url(c-orrery.webp)}
+[data-card-skin=c-courier]{--skin-ground:color-mix(in oklab,var(--brand-blush) 62%,var(--scene-foreground));--skin-print:url(c-courier.webp)}
+[data-card-skin=c-crane]{--skin-ground:var(--scene-surface);--skin-ink:var(--scene-foreground);--skin-metal:var(--sky-sunlight);--skin-print:url(c-crane.webp)}
+[data-card-skin=c-lantern]{--skin-ground:color-mix(in oklab,var(--red-packet) 32%,var(--sky-midnight));--skin-ink:var(--scene-foreground);--skin-metal:var(--sky-sunlight);--skin-print:url(c-lantern.webp)}
+[data-card-skin=c-airship]{--skin-ground:var(--scene-surface);--skin-ink:var(--scene-foreground);--skin-metal:var(--sky-sunlight);--skin-print:url(c-airship.webp)}
+[data-card-skin=c-tide]{--skin-ground:color-mix(in oklab,var(--presence-meeting) 27%,var(--sky-midnight));--skin-ink:var(--scene-foreground);--skin-metal:var(--brand-lavender);--skin-print:url(c-tide.webp)}
+[data-card-skin=c-iris]{--skin-ground:color-mix(in oklab,var(--brand-lavender) 78%,var(--scene-foreground));--skin-metal:var(--sky-twilight);--skin-print:url(c-iris.webp);--plate-ratio:var(--wallet-card-ratio);--print-mask:linear-gradient(black,black)}
+[data-card-skin=c-train]{--skin-ground:color-mix(in oklab,var(--sky-sunlight) 53%,var(--scene-foreground));--skin-metal:var(--presence-meeting);--skin-print:url(c-train.webp)}
+[data-card-skin=c-celadon]{--skin-ground:color-mix(in oklab,var(--chart-4) 48%,var(--scene-foreground));--skin-metal:var(--primary);--skin-print:url(c-celadon.webp)}
+[data-card-skin=c-butterfly]{--skin-ground:color-mix(in oklab,var(--chart-5) 31%,var(--scene-foreground));--skin-metal:var(--presence-meeting);--skin-print:url(c-butterfly.webp)}
+[data-card-skin=c-cinema]{--skin-ground:var(--sky-midnight);--skin-ink:var(--scene-foreground);--skin-metal:var(--sky-sunlight);--skin-print:url(c-cinema.webp)}
+[data-card-skin=c-fern]{--skin-ground:color-mix(in oklab,var(--chart-4) 46%,var(--scene-foreground));--skin-metal:var(--primary);--skin-print:url(c-fern.webp)}
+[data-card-skin=c-citrus]{--skin-ground:color-mix(in oklab,var(--sky-sunlight) 64%,var(--scene-foreground));--skin-metal:var(--presence-busy);--skin-print:url(c-citrus.webp)}
+[data-card-skin=c-rain]{--skin-ground:color-mix(in oklab,var(--presence-meeting) 26%,var(--scene-foreground));--skin-metal:var(--presence-meeting);--skin-print:url(c-rain.webp)}
+[data-card-skin=c-dune]{--skin-ground:color-mix(in oklab,var(--brand-peach) 57%,var(--scene-foreground));--skin-metal:var(--presence-busy);--skin-print:url(c-dune.webp)}
+[data-card-skin=c-stamp]{--skin-ground:color-mix(in oklab,var(--chart-5) 35%,var(--scene-foreground));--skin-metal:color-mix(in oklab,var(--scene-surface) 63%,var(--presence-busy))}
+[data-card-skin=c-sail]{--skin-ground:color-mix(in oklab,var(--presence-meeting) 29%,var(--scene-foreground));--skin-metal:color-mix(in oklab,var(--presence-meeting) 66%,var(--sky-midnight))}
+[data-card-skin=c-berry]{--skin-ground:color-mix(in oklab,var(--brand-blush) 70%,var(--scene-foreground));--skin-metal:color-mix(in oklab,var(--red-packet) 57%,var(--sky-midnight))}
+[data-card-skin=c-kite]{--skin-ground:color-mix(in oklab,var(--brand-lavender) 62%,var(--scene-foreground));--skin-metal:color-mix(in oklab,var(--sky-twilight) 62%,var(--sky-midnight))}
+.cosmetic-card-sample{width:100%;aspect-ratio:var(--wallet-card-ratio);display:block;container:card-sample/inline-size}
+@container card-sample (width<=8rem){.fruit-card-product{display:none}
+.fruit-card-brand{gap:1.75cqi;height:13%;top:10%}
+.fruit-card-brand b{font-size:8cqi}
+.fruit-card-hardware{width:18%;top:9%}
+}
+@container card-sample (width<=6rem){.fruit-card-brand{height:17%}
+.fruit-card-brand b{display:none}
+}
+@container card-sample (width<=4rem){.fruit-card-brand{height:24%}
+.fruit-card-hardware{display:none}
+}
+.preview-card-face{border-radius:var(--wallet-card-radius);min-width:0}
+.sample-title{z-index:2;bottom:10%;left:var(--card-gutter);max-width:57%;color:var(--skin-ink);font-size:5.15cqi;font-weight:620;line-height:1.15;position:absolute}
+.card-printed-ground{--plate-edge:linear-gradient(90deg,transparent,#00000052 23%,#000000d9 54%,black 72%);width:auto;max-width:calc(100% + 6px);height:calc(100% + 6px);aspect-ratio:var(--plate-ratio,3 / 2);pointer-events:none;background-image:var(--skin-print), var(--preview-placeholder,none);-webkit-mask-image:var(--print-mask,var(--plate-edge)), radial-gradient(ellipse 90% 64% at 0 87%,#00000014 42%,#00000038 65%,#000000d4 89%,black);mask-image:var(--print-mask,var(--plate-edge)), radial-gradient(ellipse 90% 64% at 0 87%,#00000014 42%,#00000038 65%,#000000d4 89%,black);background-position:100%;background-repeat:no-repeat;background-size:auto 100%;position:absolute;top:-3px;right:-3px;-webkit-mask-composite:source-in;mask-composite:intersect}
+:is([data-card-skin=c-train],[data-card-skin=c-citrus]) .card-printed-ground{--print-mask:var(--plate-edge), radial-gradient(ellipse 31% 28% at 95% 1%,#00000014 26%,#00000038 49%,#000000ba 79%,black)}
+[data-card-skin=c-fern] .fruit-card-contactless{color:var(--scene-foreground)}
+.card-engraved-die{pointer-events:none;width:43%;position:absolute;inset:12% 3% 9% auto}
+.card-artwork{pointer-events:none;width:100%;height:100%;color:var(--skin-metal);display:block}
+.card-art-metal{color:var(--skin-metal);stroke-width:1.25px}
+.card-printed-ground>.card-artwork{color:var(--scene-foreground)}
+[data-card-skin=c-orrery] .card-engraved-die{width:44%;inset:10% 5% 12% auto}
+[data-card-skin=c-crane] .card-engraved-die{width:38%;inset:12% 6% 20% auto}
+:is([data-card-skin=c-stamp],[data-card-skin=c-sail],[data-card-skin=c-berry],[data-card-skin=c-kite]) .card-printed-ground{--line-ink:color-mix(in srgb,var(--skin-metal) 27%,transparent);aspect-ratio:auto;background:repeating-radial-gradient(ellipse at 95% 144%,transparent 0 4.3%,var(--line-ink) 4.48%,transparent 4.8%), repeating-radial-gradient(ellipse at 105% 126%,transparent 0 5.1%,var(--line-ink) 5.22%,transparent 5.6%);width:74%;height:100%;inset:0 0 0 auto;-webkit-mask-image:linear-gradient(110deg,#0000 19%,#0000008c 58%,#000);mask-image:linear-gradient(110deg,#0000 19%,#0000008c 58%,#000)}
+.card-motion{transform-box:view-box}
+.orbit-track{--gesture:card-orbit;--duration:2.9s;transform-origin:85px 87px}
+.orbit-dial{--gesture:card-compass;--duration:2.65s;transform-origin:85px 87px}
+.crane-flight{--gesture:card-glide;--duration:2.45s;transform-origin:82px 79px}
+.card-motion[pathLength]{--gesture:card-foil-trace;--duration:1.65s;stroke-dasharray:.23 1;opacity:0}
+.card-printed-ground .iris-beard{--delay:.42s;--duration:1.5s;stroke:var(--sky-sunlight);stroke-width:1.25px}
+.card-printed-ground :is(.airship-wake,.fan-gilt){--duration:2.3s}
+.card-printed-ground .courier-letter{--duration:2.65s}
+.card-printed-ground .tide-near{--delay:.28s;--duration:1.8s}
+.card-printed-ground .tide-far{stroke-width:.62px}
+.lantern-light{--gesture:card-lantern;--duration:2.4s;opacity:0;transform-origin:228.7px 45.6px}
+.fan-ribs{--gesture:card-fan-ribs;--duration:1.65s;--delay:.27s;opacity:0;stroke-width:.6px;stroke:var(--sky-sunlight)}
+.cinema-dust{--gesture:card-projector;--duration:2.1s;opacity:0}
+.rain-wave{--gesture:card-ripple;--duration:1.5s;opacity:0;transform-box:fill-box;transform-origin:50%}
+.rain-wave.wave-1{--delay:.28s}
+.stamp-seal{--gesture:card-postmark;--duration:1.3s;transform-origin:102px 103px}
+.paper-boat{--gesture:card-launch;--duration:1.45s;transform-origin:80px 103px}
+.berry-stem{--gesture:card-berries;--duration:1.4s;transform-origin:99px 26px}
+.paper-kite{--gesture:card-kite;--duration:1.6s;transform-origin:89px 77px}
+@media (prefers-reduced-motion:no-preference){[data-play-fx] .card-lustre-wash{animation:card-lustre 1.8s var(--panel-transition-easing) both}
+[data-play-fx] .card-motion{animation:var(--gesture) var(--duration) cubic-bezier(.42,0,.32,1) var(--delay,0s) both}
+:is(.card-artwork,.card-art-metal,.sample-title){transition:color var(--theme-transition-duration) var(--theme-transition-easing), stroke var(--theme-transition-duration) var(--theme-transition-easing)}
+}
+@keyframes card-lustre{0%,to{opacity:.22;translate:0}
+52%{opacity:.33;translate:8% -3%}
+}
+@keyframes card-foil-trace{0%{stroke-dashoffset:.24px;opacity:0}
+28%,62%{opacity:.77}
+to{stroke-dashoffset:-1px;opacity:0}
+}
+@keyframes card-orbit{0%,to{rotate:0deg}
+48%{rotate:12deg}
+}
+@keyframes card-compass{0%,to{rotate:0deg}
+55%{rotate:-13deg}
+}
+@keyframes card-glide{0%,to{transform:none}
+45%{transform:translate(1px,-3px)rotate(-2deg)}
+}
+@keyframes card-ripple{0%{opacity:0;scale:.12}
+26%{opacity:.8}
+to{opacity:0;scale:1.62}
+}
+@keyframes card-lantern{0%,to{opacity:0;scale:.8}
+48%{opacity:.21;scale:1.1}
+}
+@keyframes card-fan-ribs{0%,to{opacity:0}
+50%{opacity:.72}
+}
+@keyframes card-projector{0%,to{opacity:0}
+40%{opacity:.72}
+to{translate:3px -4px}
+}
+@keyframes card-postmark{0%,to{scale:1}
+45%{opacity:.7;scale:.97}
+}
+@keyframes card-launch{0%,to{transform:none}
+48%{transform:translate(2px,-2px)rotate(-2deg)}
+}
+@keyframes card-berries{0%,to{rotate:0deg}
+44%{rotate:3deg}
+}
+@keyframes card-kite{0%,to{transform:none}
+50%{transform:translate(2px,-3px)rotate(-4deg)}
+}

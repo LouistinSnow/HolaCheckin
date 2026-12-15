@@ -9,6 +9,8 @@ try {
     $version = python -B -c "from core.settings import APP_VERSION; print(APP_VERSION)"
     if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid APP_VERSION." }
     $numbers = $version.Replace('.', ',') + ',0'
+    python -B -m ui.webhost
+    if ($LASTEXITCODE) { throw "WebView2 host compilation failed." }
     New-Item -ItemType Directory -Force -Path '.stage' | Out-Null
     $versionFile = Join-Path $PSScriptRoot '.stage\version.txt'
     @"
@@ -20,7 +22,7 @@ VSVersionInfo(ffi=FixedFileInfo(filevers=($numbers), prodvers=($numbers), fileTy
     ])]), VarFileInfo([VarStruct('Translation', [2052, 1200])])
 ])
 "@ | Set-Content -LiteralPath $versionFile -Encoding ASCII
-    python -B -m PyInstaller --noconfirm --clean --onefile --windowed --name HolaCheckin --version-file $versionFile --manifest "$PSScriptRoot\HolaCheckin.manifest" --icon "$PSScriptRoot\Hola.ico" --add-data "$PSScriptRoot\Hola.ico:." --add-data "$($guide.FullName):." --add-data "$PSScriptRoot\ui\fishing_lake.png:ui" --add-data "$PSScriptRoot\ui\scenes:ui/scenes" --collect-data customtkinter --workpath ".stage/build" --specpath ".stage" --distpath $OutputDirectory hola_checkin.py
+    python -B -m PyInstaller --noconfirm --clean --onefile --windowed --name HolaCheckin --version-file $versionFile --manifest "$PSScriptRoot\HolaCheckin.manifest" --icon "$PSScriptRoot\Hola.ico" --add-data "$PSScriptRoot\Hola.ico:." --add-data "$($guide.FullName):." --add-data "$PSScriptRoot\ui\fishing_lake.png:ui" --add-data "$PSScriptRoot\ui\scenes:ui/scenes" --add-data "$PSScriptRoot\ui\messages:ui/messages" --add-data "$PSScriptRoot\.stage\host:ui/host" --collect-data customtkinter --workpath ".stage/build" --specpath ".stage" --distpath $OutputDirectory hola_checkin.py
     if ($LASTEXITCODE) { throw "PyInstaller failed." }
     $exe = (Resolve-Path -LiteralPath (Join-Path $OutputDirectory 'HolaCheckin.exe')).Path
     $metadata = (Get-Item -LiteralPath $exe).VersionInfo

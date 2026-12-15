@@ -1,3 +1,4 @@
 certifi>=2025.1.31
 customtkinter==5.2.2
 Pillow>=11.3
+pywebview==6.2.1; sys_platform == "win32"

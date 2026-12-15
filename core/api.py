@@ -37,6 +37,11 @@ class HolaApi:
 
         输出 (status, data)，status 为无量纲 HTTP 状态码，data 为解析出的对象或 None。
         """
+        status, data = self.request_json(method, endpoint, query, body)
+        return status, data if isinstance(data, dict) else None
+
+    def request_json(self, method, endpoint, query=None, body=None):
+        """消息接口也会返回数组、布尔回执、会话编号和未读数，保留原始 JSON 类型。"""
         connection = http.client.HTTPSConnection if self.url.scheme == "https" else http.client.HTTPConnection
         path = self.url.path.rstrip("/") + endpoint
         if query:
@@ -74,7 +79,7 @@ class HolaApi:
             data = json.loads(raw) if raw else None
         except (ValueError, UnicodeError):
             data = None
-        return response.status, data if isinstance(data, dict) else None
+        return response.status, data
 
     def reason(self, status, data):
         """提取界面提示。status 为 HTTP 状态码，data 为响应对象，返回标量提示字符串。"""

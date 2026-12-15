@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <title>Hola · 消息中心</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="skins/bubbles.css">
+  <link rel="stylesheet" href="skins/cards.css">
+  <link rel="stylesheet" href="skins/portraits.css">
+  <script defer src="common.js"></script>
+  <script defer src="skins/artwork.js"></script>
+  <script defer src="appearance.js"></script>
+  <script defer src="cards.js"></script>
+  <script defer src="people.js"></script>
+  <script defer src="extras.js"></script>
+  <script defer src="chat.js"></script>
+</head>
+<body>
+  <main>
+    <nav id="rail" aria-label="消息中心"></nav>
+    <section id="side"></section>
+    <section id="body"></section>
+  </main>
+  <dialog id="dialog"></dialog>
+  <div role="status" id="toast" hidden></div>
+</body>
+</html>
