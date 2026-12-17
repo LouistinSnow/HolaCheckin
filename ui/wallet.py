@@ -10,7 +10,7 @@ from ui.account_card import AccountCard
 from ui.dialogs import CalendarDialog
 from ui.dpi import font, on_scale, px
 from ui.scenery import PageBanner
-from ui.theme import GREEN, INK, SUB, PAPER, label, row_hover
+from ui.theme import label, row_hover, palette
 
 
 def read_profile(origin):
@@ -47,8 +47,8 @@ class WalletPage:
         box = PageBanner(wallet, "cultivation")
         box.grid(row=0, column=1, sticky="nsew", padx=(12, 0))
         cultivation = box.content
-        label(cultivation, "每日耕种", 18, INK, True, bg=box.base).pack(anchor="w")
-        label(cultivation, textvariable=self.cultivation_text, size=14, color=GREEN, bg=box.base).pack(
+        label(cultivation, "每日耕种", 18, palette.INK, True, bg=box.base).pack(anchor="w")
+        label(cultivation, textvariable=self.cultivation_text, size=14, color=palette.GREEN, bg=box.base).pack(
             anchor="w", pady=(px(6), px(13)))
         actions = self.tk.Frame(cultivation, bg=cultivation.cget("bg"))
         actions.pack(anchor="w")
@@ -56,11 +56,11 @@ class WalletPage:
         self.cultivate_button.pack(side="left")
         self.refresh_account_button = self.button(actions, "刷新账户", self.refresh_wallet)
         self.refresh_account_button.configure(
-            border_width=0, fg_color="#d5ede0", text_color=GREEN, hover_color="#c2e5d2"
+            border_width=0, fg_color=palette.MINT, text_color=palette.GREEN, hover_color=palette.MINT_HOVER
         )
         self.refresh_account_button.pack(side="left", padx=(10, 0))
 
-        label(parent, "收支流水", 17, INK, True).pack(anchor="w", pady=(px(15), px(8)))
+        label(parent, "收支流水", 17, palette.INK, True).pack(anchor="w", pady=(px(15), px(8)))
         filters = self.ttk.Frame(parent)
         filters.pack(fill="x", pady=(0, 8))
         for column, title, value in ((0, "起始日期", self.ledger_start), (1, "截止日期", self.ledger_end)):
@@ -100,15 +100,15 @@ class WalletPage:
         self.ledger_tree.configure(yscrollcommand=scroll.set)
         self.ledger_tree.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
-        self.ledger_tree.tag_configure("income", foreground="#176752")
-        self.ledger_tree.tag_configure("expense", foreground="#8c3f35")
+        self.ledger_tree.tag_configure("income", foreground=palette.GREEN)
+        self.ledger_tree.tag_configure("expense", foreground=palette.RED)
         footer = self.ttk.Frame(parent)
         footer.pack(side="bottom", fill="x", pady=(8, 0), before=ledger)
         self.ledger_next_button = self.button(footer, "下一页", partial(self.query_ledger, 1))
         self.ledger_next_button.pack(side="right")
         self.ledger_previous_button = self.button(footer, "上一页", partial(self.query_ledger, -1))
         self.ledger_previous_button.pack(side="right", padx=(0, 6))
-        summary = label(footer, textvariable=self.ledger_summary, color=SUB, size=13, justify="left")
+        summary = label(footer, textvariable=self.ledger_summary, color=palette.SUB, size=13, justify="left")
         summary.pack(side="left", fill="x", expand=True)
         summary.bind("<Configure>", lambda e: summary.configure(wraplength=max(1, e.width-6)))
         self.update_fruit_buttons()

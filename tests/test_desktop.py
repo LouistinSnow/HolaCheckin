@@ -10,7 +10,7 @@ from ui import updates
 from core.checkin import Checkin
 from core.storage import open_db
 from core.settings import BEIJING
-from tests.test_farm import example
+from tests.test_farm import example, breeding_example
 from tests.test_fishing import example as fishing_example
 
 
@@ -42,6 +42,99 @@ class DesktopTests(TestCase):
         self.app.invoke = Mock()
         self.root.update_idletasks()
         self.addCleanup(self.app.close)
+
+    def test_theme_switch_recolors_live_widgets_preserving_input_and_chat(self):
+        app = self.app
+        original = app.makeup_fields["morning"][0]
+        original.set("08:42:18")
+        with patch.object(app.messaging, "post") as post:
+            app.appearance.set("dark")
+            app.change_theme()
+            self.root.update_idletasks()
+            self.assertTrue(d.palette.dark)
+            self.assertEqual(app.balance_badge.cget("bg_color"), d.palette.PAPER)
+            self.assertEqual(str(app.trees["normal"].tag_configure("stripe", "background")), d.palette.STRIPE)
+            self.assertEqual(d.ttk.Style(self.root).lookup("Treeview", "background"), d.palette.PAPER)
+            self.assertEqual(app.tabs.buttons[0][1].cget("bg"), d.palette.GREEN)
+            d.set_option.assert_called_with("Appearance", "dark")
+            post.assert_called_once_with(dark=True)
+            with patch("ui.palette.system_dark", return_value=False):
+                app.appearance.set("system")
+                app.change_theme()
+                self.root.update_idletasks()
+                self.assertFalse(d.palette.dark)
+                post.assert_called_with(dark=False)
+            self.assertEqual(original.get(), "08:42:18")
+        self.assertFalse(self.errors)
+
+    def test_today_is_selectable_on_makeup_calendar(self):
+        now = datetime(2027, 1, 1, 8, 1, tzinfo=BEIJING)
+        with (patch.object(d, "beijing_now", return_value=now), patch.object(d,"CalendarDialog") as picker,
+              patch.object(self.root, "wait_window")):
+            picker.return_value.result = [now.date()]
+            self.app.pick_dates("makeup")
+            self.assertEqual(picker.call_args.args[4].isoformat(), "2026-12-01")
+            self.assertEqual(picker.call_args.args[5], now.date())
+            self.assertEqual(self.app.makeup_fields["dates"], [now.date()])
+
+    def test_breeding_preview_job_and_logs(self):
+        farm, data = self.app.farm, breeding_example()
+        farm.target = ("breeding", 1, None)
+        farm.render("farm-view", data)
+        self.root.update_idletasks()
+        farm.start_breeding()
+        self.assertEqual(self.app.invoke.call_args.kwargs["jobs"][0]["preview"]["fields"], {"itemId":"batch"})
+        seed = data["seeds"][0]
+        data["snapshot"]["breedingRoom"]["job"] = dict(
+            id="job", startedUtc="2026-12-12T07:44:00Z", readyUtc="2026-12-12T07:45:30Z",
+            crop=seed["crop"], quote=seed["breeding"])
+        farm.render("farm-view", data)
+        self.assertFalse(farm.collect.allowed)
+        farm.received -= 31
+        farm.breeding_progress()
+        self.assertTrue(farm.collect.allowed)
+        farm.collect.invoke()
+        self.assertEqual(self.app.invoke.call_args.kwargs["jobs"][0]["preview"]["fields"], {"itemId":"job"})
+        farm.target = ("breeding_logs", 1, None)
+        data["page"] = dict(page=1, total=2, items=[
+            dict(kind=kind, text=kind, createdUtc="2026-12-12T07:00:00Z") for kind in ("StartBreeding", "Harvest")])
+        farm.render("farm-view", data)
+        self.assertEqual(len(farm.tree.get_children()), 1)
+        # 上面的多次渲染已销毁旧 CTk 按钮，外观切换只能重绘仍存活的控件。
+        self.app.appearance.set("dark")
+        self.app.change_theme()
+        self.root.update_idletasks()
+        self.assertEqual(farm.nav.cget("bg"), d.palette.PAPER)
+        self.assertFalse(self.errors)
+
+    def test_rank_tab_filter_and_old_account_response(self):
+        from tests.test_leaderboards import sample
+        from core.leaderboards import read_board
+        page = self.app.rankings
+        self.app.origin = "https://example.invalid"
+        old, live = Mock(), Mock()
+        with (patch("ui.leaderboards.token_for", return_value="dummy"),
+              patch.object(self.app,"read_async", side_effect=[old,live]), patch("core.leaderboards.HolaApi") as api):
+            self.app.tabs.select(6)
+            page.change_period("month")
+            page.finish(old)
+            old.result.assert_not_called()
+            api.return_value.request.return_value = 200, sample()
+            live.result.return_value = read_board(self.app.origin, "2048", "month", 1)
+            page.finish(live)
+            self.assertEqual(page.tree.get_children(), ("0","1","2"))
+            self.assertTrue(page.tree.tag_has("self","1"))
+            self.assertIn("第 1 名", page.personal.cget("text"))
+            self.assertEqual(page.next.cget("state"),"normal")
+            page.clear()
+            page.finish(live)
+            self.assertFalse(page.tree.get_children())
+        page.choice.current(9)
+        self.app.origin = ""
+        page.select_board()
+        self.assertEqual(page.period, "all")
+        self.assertIn("disabled", page.options["month"].state())
+        self.assertFalse(self.errors)
 
     def test_all_sections(self):
         """覆盖导航、地块、订单、历史、种子及邻居的界面渲染。无输入，无返回值。"""
@@ -105,7 +198,7 @@ class DesktopTests(TestCase):
         balance = app.balance_badge
         self.assertIs(account.master.master, balance.master)
         self.assertEqual([item.cget("text") for item in app.tabs.features],
-                         ["定时签到", "历史补签", "果果农场", "果果渔场", "消息中心"])
+                         ["定时签到", "历史补签", "果果农场", "果果渔场", "消息中心", "排行榜"])
         for ratio, width, amount in ((1, 940, 123456789), (1.25, 940, 16255), (1.5, 1100, 9999)):
             with patch.object(dpi, "window_scale", return_value=ratio):
                 dpi.set_scale(root, ratio)
@@ -114,7 +207,7 @@ class DesktopTests(TestCase):
                 account.invoke()
                 root.update_idletasks()
                 self.assertEqual(app.active_kind(), "fruit")
-                self.assertEqual(underline.cget("bg"), d.GREEN)
+                self.assertEqual(underline.cget("bg"), d.palette.GREEN)
                 self.assertLessEqual(account.winfo_rootx()+account.winfo_width(), balance.winfo_rootx())
                 self.assertLess(balance.winfo_rootx()-account.winfo_rootx()-account.winfo_width(), dpi.px(20))
                 for button in app.tabs.features:
@@ -123,7 +216,7 @@ class DesktopTests(TestCase):
                     self.assertLess(button.winfo_rootx()+button.winfo_width(), account.winfo_rootx())
                 app.tabs.buttons[4][0].invoke()
                 self.assertEqual(app.active_kind(), "fishing")
-                self.assertEqual(underline.cget("bg"), d.PAPER)
+                self.assertEqual(underline.cget("bg"), d.palette.PAPER)
         self.assertFalse(self.errors)
 
     def test_navigation_adapts_to_measured_tab_width_and_restores_names(self):

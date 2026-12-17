@@ -36,6 +36,21 @@ class MessagingTests(TestCase):
             with patch.object(api, "request_json", return_value=(200, value)):
                 self.assertEqual(api.request("GET", "/api/fruit/wallet"), (200, value if type(value) is dict else None))
 
+    def test_packet_details_are_read_only_and_preserve_ties(self):
+        args = {"c":"room", "m":"message"}
+        for rows in ([], [dict(name=name, amount="8", avatarKey="bear", mine=i==0, bestLuck=True)
+                          for i, name in enumerate(("小满", "小禾"))]):
+            self.api.request_json.return_value = (200, rows)
+            result = m.perform(self.api, "claims", args)
+            self.assertEqual(result, [dict(row, amount=8) for row in rows])
+            self.api.request_json.assert_called_with(
+                "GET", "/api/messaging/conversations/room/messages/message/red-packet/claims", query=None, body=None)
+        for status, value in ((403, None), (200, 7), (200, [{"name":"甲","amount":0}])):
+            self.api.request_json.return_value = status, value
+            with self.assertRaises(CheckinError):
+                m.perform(self.api, "claims", args)
+        self.assertTrue(all(c.args[0]=="GET" for c in self.api.request_json.call_args_list))
+
     def test_send_and_replay_have_identical_utf8_payload(self):
         body = {"body": "@林小满 试试这个 🌱", "nonce": "e"*32, "replyToMessageId":"msg1"}
         self.api.request_json.side_effect = [CheckinError("网络错误"), (200, True)]
@@ -83,7 +98,8 @@ class MessagingTests(TestCase):
 
     @skipUnless(SPEC.is_file(), "本机没有站点的接口文档")
     def test_site_api_coverage(self):
-        spec = json.loads(SPEC.read_text(encoding="utf-8-sig"))["paths"]
+        document = json.loads(SPEC.read_text(encoding="utf-8-sig"))
+        spec = document["paths"]
         endpoints = {}
         for path, methods in spec.items():
             if not path.startswith("/api/messaging/") or "/admin/" in path:
@@ -95,6 +111,11 @@ class MessagingTests(TestCase):
                 endpoints[method.upper(),key] = op["x-token-module"]
         actual = {(verb,"/api/messaging/"+path):m.module_for(op)
                   for op,(verb,path,_) in m.ROUTES.items() if not path.startswith("/")}
+        # 12 月 13 日的本地文档早于群红包明细。新版的合并转发和撤回尚未接入。
+        if document["info"]["version"] == "2026-12-13":
+            endpoints["GET", "/api/messaging/conversations/{c}/messages/{m}/red-packet/claims"] = "chat"
+        for verb, path in (("POST","forward-bundles"), ("GET","recalls"), ("PUT","messages/{m}/recall")):
+            endpoints.pop((verb, "/api/messaging/conversations/{c}/" + path), None)
         self.assertEqual(actual,endpoints)
         for resource in m.PROFILES.values():
             path = "/api/profiles/"+resource.replace("{u}", "{userId}")

@@ -6,7 +6,7 @@ from functools import partial
 import tkinter as tk
 
 from ui.dpi import font, on_scale, px
-from ui.theme import GREEN, INK, LINE, MINT, PAPER, RED, SUB
+from ui.theme import palette
 
 
 class CalendarDialog:
@@ -119,7 +119,7 @@ class TimeWheel(tk.Canvas):
     """五行循环选择一列。滚轮、方向键和点击均只改变当前列。"""
 
     def __init__(self, parent, values, value, changed):
-        super().__init__(parent, bg=PAPER, highlightthickness=0, takefocus=True, cursor="hand2")
+        super().__init__(parent, bg=palette.PAPER, highlightthickness=0, takefocus=True, cursor="hand2")
         self.values, self.changed = values, changed
         self.index = values.index(value)
         self.bind("<Button-1>", self.click)
@@ -155,11 +155,11 @@ class TimeWheel(tk.Canvas):
         w, h = px(66), px(36)
         self.configure(width=w, height=5 * h)
         self.delete("all")
-        self.create_rectangle(0, h * 2, w, h * 3, fill=MINT, outline="")
+        self.create_rectangle(0, h * 2, w, h * 3, fill=palette.MINT, outline="")
         if self.focus_get() is self:
-            self.create_line(px(9), 3*h, w-px(9), 3*h, width=px(2), fill=GREEN)
+            self.create_line(px(9), 3*h, w-px(9), 3*h, width=px(2), fill=palette.GREEN)
         for offset in range(-2, 3):
-            color = (GREEN, SUB, "#96a9a3")[abs(offset)]
+            color = (palette.GREEN, palette.SUB, "#96a9a3")[abs(offset)]
             value = self.values[(self.index + offset) % len(self.values)]
             self.create_text(w/2, h*(2.5 + offset), text=f"{value:02d}", fill=color,
                              font=font(self, (21, 16, 14)[abs(offset)], offset == 0))
@@ -171,7 +171,7 @@ class TimeWindowDialog:
     def __init__(self, root, tk, ttk, title, start, end, makeup):
         self.makeup = makeup
         self.result = None
-        self.window = tk.Toplevel(root, bg=PAPER)
+        self.window = tk.Toplevel(root, bg=palette.PAPER)
         self.window.title(f"选择{title}时间段")
         self.window.transient(root)
         self.window.resizable(False, False)
@@ -182,10 +182,10 @@ class TimeWindowDialog:
         self.wheels, self.headings = [], []
         for i, bound in enumerate((start, end)):
             if i:
-                tk.Frame(content, width=1, bg=LINE).grid(row=0, column=1, sticky="ns", padx=px(18))
+                tk.Frame(content, width=1, bg=palette.LINE).grid(row=0, column=1, sticky="ns", padx=px(18))
             group = ttk.Frame(content)
             group.grid(row=0, column=2*i)
-            title_label = tk.Label(group, bg=PAPER, fg=INK, font=font(root, 16, True))
+            title_label = tk.Label(group, bg=palette.PAPER, fg=palette.INK, font=font(root, 16, True))
             title_label.grid(row=0, column=0, columnspan=3, pady=(0, px(10)))
             self.headings.append(title_label)
             # 手输的非法补签时刻不能出现在合法滚轮里，打开时定位到最近的有效边界。
@@ -200,7 +200,7 @@ class TimeWindowDialog:
                 row.append(wheel)
             self.wheels.append(row)
 
-        self.hint = tk.Label(content, bg=PAPER, fg=SUB, font=font(root, 13))
+        self.hint = tk.Label(content, bg=palette.PAPER, fg=palette.SUB, font=font(root, 13))
         self.hint.grid(row=1, column=0, columnspan=3, sticky="w", pady=px(6))
         controls = ttk.Frame(content)
         controls.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(px(6), 0))
@@ -217,8 +217,8 @@ class TimeWindowDialog:
         for label, caption, bound in zip(self.headings, ("开始", "结束"), bounds):
             label.configure(text=f"{caption}   {bound.isoformat()}")
         valid = bounds[0] <= bounds[1]
-        tip = "可选时段  08:00:00 – 22:59:59" if self.makeup else "滚轮、单击或 ↑ ↓ 调整时间"
-        self.hint.configure(text=tip if valid else "结束时间须等于或晚于开始时间。", fg=SUB if valid else RED)
+        tip = "08:00:00 – 22:59:59，今天仅取当前秒之前" if self.makeup else "滚轮、单击或 ↑ ↓ 调整时间"
+        self.hint.configure(text=tip if valid else "结束时间须等于或晚于开始时间。", fg=palette.SUB if valid else palette.RED)
         self.confirm.state(["!disabled" if valid else "disabled"])
         return tuple(t.isoformat() for t in bounds) if valid else None
 

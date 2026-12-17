@@ -155,6 +155,11 @@ dialog>.bar{padding:16px 17px 12px 21px}
 .packetCard,.packetCard:hover:not(:disabled){width:100%;background:linear-gradient(116deg,#f59551,#e36042);border-radius:0;padding:15px 20px;color:white;text-align:left;font-size:13px;gap:13px}
 .packetCard h3{font-size:16px;margin-bottom:2px}
 .packetIcon{border-radius:9px;color:#fff3bb;padding:7px 4px;background:#cc432e}
+.mineAmount{font-size:20px;font-weight:600;color:var(--red);text-align:center;padding:12px}
+.packetDetail{margin-top:12px;border-top:1px solid var(--line);padding:6px 0}
+.claimRow{padding:9px 0;gap:10px}
+.claimRow+.claimRow{border-top:1px solid var(--line)}
+.bestLuck{font-size:12px;color:#884508;background:#ffebbf;padding:2px 7px;border-radius:8px}
 .pollCard{padding:13px 16px;min-width:249px}
 .pollCard h3{padding:5px 0 3px}
 .vote{width:100%;margin:6px 0;font-size:13px;padding:6px 10px;background:linear-gradient(90deg,#ddf2e8 var(--p),#f2f6f4 var(--p));border:1px solid transparent}
@@ -247,3 +252,40 @@ dialog>.bar{padding:16px 17px 12px 21px}
 .skinStage.large{padding:25px;cursor:default;min-height:200px}
 .sampleChat{display:grid;gap:26px;width:100%;justify-items:start;grid-template-columns:minmax(0,1fr)}
 .sampleChat .own{max-width:90%;justify-self:end}
+
+/* 与桌面端共用外观选择。装扮保留自己的图案和前景色。 */
+:root.dark{
+    color-scheme:dark;--ink:#e7f3ef;--muted:#acc4bd;--green:#70e4b5;--mint:#21483c;
+    --line:#344b47;--bg:#101c1b;--paper:#192a27;--hover:#29463f;--red:#ff9e91;
+    --lightningcss-light: ;--lightningcss-dark:initial;
+}
+.dark body,.dark .search,.dark .skinStage,.dark .cardGrid .skinStage{background:var(--bg);color:var(--ink)}
+.dark :is(main,dialog,.head,.compose,.react,.moreMessages,.profileCard,.person,input,textarea,select,
+          .bubble:not(.chat-bubble)){background:var(--paper);color:var(--ink);border-color:var(--line)}
+.dark dialog::backdrop{background:#020c0aaa}
+.dark ::-webkit-scrollbar-thumb{background:#426058}
+.dark .search input,.dark .compose textarea{background:transparent}
+.dark :is(.byline,.byline time,.day,.tool,.tools .link,.intro){color:var(--muted)}
+.dark :is(.listRow.current,.listRow.current:hover:not(:disabled),.subtle,.pill,.react.mine,.bigIcon,
+          .railbtn.selected,.railbtn.selected:hover:not(:disabled),.basicFace){background:var(--mint);color:var(--green)}
+.dark :is(.listRow.current time,.tool:hover:not(:disabled)){color:var(--green)}
+.dark button:not(.primary,.danger,.packetCard,.face,.railbtn):hover:not(:disabled){background:var(--hover)}
+.dark .primary{background:var(--green);color:#102822}
+.dark .primary:hover:not(:disabled){background:#96f4cf}
+.dark .own .bubble:not(.chat-bubble,.card){background:#24533f;color:#eafbf2;border-color:#2b6850}
+.dark .bubble:not(.chat-bubble) .quote{background:#ffffff0e;color:#c2dbd2}
+.dark .bubble:not(.chat-bubble) mark{color:#9bd1ff}
+.dark .vote{background:linear-gradient(90deg,var(--mint) var(--p),var(--bg) var(--p))}
+.dark .vote.mine{color:var(--green)}
+.dark .packetCard,.dark .packetCard:hover:not(:disabled){background:linear-gradient(116deg,#b6492b,#973529)}
+.dark .tools .link.red{color:var(--red)}
+.dark :is(.gold,.rarity[data-rarity=传说]){color:#ffca7c}
+.dark :is(.bestLuck,.redCard>.bar,.noticeLine){background:#473722;color:#ffca7c}
+.dark .profileTitle>.avatar,.dark .avatarGrid .avatar{box-shadow:0 0 0 4px var(--paper)}
+.dark .stat{color:var(--green);background:var(--mint)}
+.dark .stat:nth-child(2){color:#98caff;background:#203d56}
+.dark .stat:nth-child(3){color:#ffca7c;background:#473722}
+.dark .stat:nth-child(4){color:#d5bef9;background:#392d4a}
+.dark .rarity[data-rarity=神话]{color:#ffa9d1}
+.dark .rarity[data-rarity=史诗]{color:#d5bef9}
+.dark .rarity[data-rarity=稀有]{color:#98caff}

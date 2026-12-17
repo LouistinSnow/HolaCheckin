@@ -232,9 +232,11 @@ class Farm:
         if section in ("inventory", "plant"):
             seeds, groups = self.inventory(include_stolen=True)
             data.update(seeds=seeds, produce=list(groups.values()))
+        if section == "breeding" and self.snapshot.get("breedingRoom"):
+            data["seeds"] = self.inventory()[0] if not self.snapshot["breedingRoom"].get("job") else []
         if section == "orders":
             data["board"] = self.read("orders")
-        if section in ("history", "logs"):
+        if section in ("history", "logs", "breeding_logs"):
             data["page"] = self.read("orders/history" if section == "history" else "logs", {"page": page})
         if section == "neighbors" and not owner:
             data["page"] = self.read("neighbors", {"search": search, "page": page})
@@ -256,7 +258,7 @@ class Farm:
                 view = self.inspect(job["section"], owner=intent.get("owner"))
                 current = action_preview(view, intent)
                 if current != expected:
-                    raise CheckinError("地块、库存、价格或订单有变化，请刷新后重新确认。")
+                    raise CheckinError("农场状态、库存或报价有变化，请刷新后重新确认。")
                 # 手动动作的核对不会被恢复托管的后台线程代为执行。
                 result = self.send(current["action"], feature="hand", guard=job, **current["fields"])
                 receipts.append(result)

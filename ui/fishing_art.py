@@ -10,7 +10,6 @@ from core.settings import BEIJING
 from ui.dpi import font, px
 from ui.notices import fit
 from ui.scenery import Scene
-from ui.theme import PAPER
 
 
 class Lake(Scene):
@@ -36,8 +35,8 @@ class Lake(Scene):
                                   baseline + px(7), fill=color, outline="")
         cursor = x + (length - px(2)) * tension / 100
         self.create_rectangle(cursor-px(2), baseline-px(4), cursor+px(2), baseline+px(11),
-                              fill=PAPER, outline="#073e43")
-        self.create_text(x, y, anchor="w", text=f"预估张力   {tension}%", fill=PAPER, font=font(self, 14, True))
+                              fill="white", outline="#073e43")
+        self.create_text(x, y, anchor="w", text=f"预估张力   {tension}%", fill="white", font=font(self, 14, True))
         if meter["held"]:
             label, color = "收线", "#a3efc6"
         elif tension >= RED_START:
@@ -61,7 +60,7 @@ class Lake(Scene):
         # 为升级按钮保留实色背景，避免圆角处露出深色方块。
         super().draw(event, reserve=self.info_width + px(150) if home else 0)
         x = px(26)
-        self.create_text(x, h*.22, anchor="w", text="果果渔场", fill=PAPER, font=font(self, 26, True))
+        self.create_text(x, h*.22, anchor="w", text="果果渔场", fill="white", font=font(self, 26, True))
         if not home:
             self.create_text(x, h*.56, anchor="w", text="选择目标鱼，自动匹配钓点和鱼饵",
                              fill="#ceede8", font=font(self, 15))
@@ -76,7 +75,7 @@ class Lake(Scene):
             return
         value, capacity = int(home["patience"]), max(1, int(rules["patienceCapacity"]))
         self.create_text(x, h*.68, anchor="w", text=f"耐心   {value} / {capacity}",
-                         font=font(self, 14, True), fill=PAPER)
+                         font=font(self, 14, True), fill="white")
         next_time = home.get("nextPatienceUtc")
         hint = "已回满" if value >= capacity else "恢复中"
         if next_time and value < capacity:
@@ -108,7 +107,7 @@ def fish_icon(parent, fish, checked=None, scale=1):
     pen.ellipse((28, 52+slim, 132, 110-slim), fill="#ffdfaa")
     pen.ellipse((24, 34+slim, 137, 95-slim), fill=color)
     pen.polygon(((78, 74), (111, 69), (99, 93)), fill="#ffcb79")
-    pen.ellipse((47, 57, 67, 77), fill=PAPER)
+    pen.ellipse((47, 57, 67, 77), fill="white")
     pen.ellipse((50, 60, 62, 73), fill="#16353d")
     width = 48
     if checked is not None:
@@ -116,10 +115,10 @@ def fish_icon(parent, fish, checked=None, scale=1):
         row = Image.new("RGBA", (width * 4, 144))
         row.paste(body, (104, 0))
         pen = ImageDraw.Draw(row)
-        pen.rounded_rectangle((1, 39, 66, 104), 15, "#08684e" if checked else PAPER,
+        pen.rounded_rectangle((1, 39, 66, 104), 15, "#08684e" if checked else "white",
                               outline="#08684e" if checked else "#9bb5ae", width=5)
         if checked:
-            pen.line((15, 72, 28, 85, 53, 58), fill=PAPER, width=8, joint="curve")
+            pen.line((15, 72, 28, 85, 53, 58), fill="white", width=8, joint="curve")
         body = row
     size = px(width * scale), px(36 * scale)
     return ImageTk.PhotoImage(body.resize(size, Image.Resampling.LANCZOS), master=parent)

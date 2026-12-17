@@ -20,6 +20,7 @@ from core.settings import (
 from core.api import HolaApi
 from core.scheduler import WindowsScheduler
 from core.timing import (
+    NotStarted,
     can_cancel_plan,
     can_redraw,
     can_retry_makeup,
@@ -27,6 +28,7 @@ from core.timing import (
     job_time,
     makeup_sort_key,
     pick_time,
+    random_second,
     time_window,
 )
 
@@ -208,11 +210,12 @@ class Checkin:
             ).fetchone()
             if existing is not None:
                 return dict(existing)
-        chosen = (
-            previous["chosen_at"]
-            if same_window
-            else pick_time(first, last, now, makeup=expired and paired).isoformat()
-        )
+        if same_window:
+            chosen = previous["chosen_at"]
+        elif expired and paired:
+            chosen = random_second(first, last).isoformat()
+        else:
+            chosen = pick_time(first, last, now).isoformat()
         plan_id = previous["id"] if previous else str(uuid4())
         if previous:
             self.db.execute(
@@ -450,11 +453,16 @@ class Checkin:
         now = self.clock()
         windows = []
         for day in dict.fromkeys(date.fromisoformat(day).isoformat() for day in days):
-            slots = date_windows(day, start, end, now, slot, evening_start, evening_end, makeup=True)
+            try:
+                slots = date_windows(day, start, end, now, slot, evening_start, evening_end, makeup=True)
+            except NotStarted:
+                continue
             windows.extend(
                 (day, period, first, last, pick_time(first, last, now, makeup=True), None)
                 for period, first, last in slots
             )
+        if not windows:
+            raise CheckinError("没有可补签的时间。今天所选时段尚未到达，请选择当前秒之前的时间。")
         api = self.api_factory(origin)
         return self.save_makeup_quotes(windows, api, origin, self.bind(api))
 
@@ -466,7 +474,10 @@ class Checkin:
         """
         batch_id = str(uuid4())
         prices = []
+        now = self.clock()
         for day, period, first, last, chosen, original in windows:
+            moment = chosen.time().isoformat()
+            time_window(day, moment, moment, now, makeup=True)
             try:
                 prices.append(api.quote(day, chosen))
             except CheckinError as exc:
@@ -563,6 +574,10 @@ class Checkin:
             raise CheckinError("选中的补签状态已变化，请重新选择待确认项。")
         if len({(row["origin"], row["account_key"]) for row in ready}) > 1:
             raise CheckinError("请分开提交不同站点或账号的补签。")
+        now = self.clock()
+        for row in ready:
+            moment = job_time(row, "chosen_at").time().isoformat()
+            time_window(row["day"], moment, moment, now, makeup=True)
         return rows, sorted(ready, key=makeup_sort_key)
 
     def packing_fee(self, rows, api):

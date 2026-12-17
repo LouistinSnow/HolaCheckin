@@ -5,20 +5,20 @@ from tkinter import ttk
 from tkinter.scrolledtext import ScrolledText
 
 from ui.dpi import font, on_scale, px
-from ui.theme import BG, GOLD, GREEN, INK, PAPER, RED, SUB, label
+from ui.theme import label, palette
 
 
 def show_details(root, title, message):
     """固定本次查看的文本，便于后台有新回执时仍能选择、复制原文。"""
-    win = tk.Toplevel(root, bg=PAPER)
+    win = tk.Toplevel(root, bg=palette.PAPER)
     win.title(title)
     win.transient(root)
     win.bind("<Escape>", lambda _: win.destroy())
-    controls = tk.Frame(win, bg=PAPER)
+    controls = tk.Frame(win, bg=palette.PAPER)
     controls.pack(side="bottom", fill="x", padx=px(16), pady=px(12))
     text = ScrolledText(
-        win, width=66, height=13, wrap="char", font=font(win), foreground=INK,
-        bg=BG, relief="flat", padx=px(12), pady=px(12), spacing1=px(4)
+        win, width=66, height=13, wrap="char", font=font(win), foreground=palette.INK,
+        bg=palette.BG, relief="flat", padx=px(12), pady=px(12), spacing1=px(4)
     )
     text.pack(fill="both", expand=True, padx=px(16), pady=(px(16), 0))
     text.insert("1.0", message)
@@ -52,25 +52,25 @@ def fit(text, face, width, suffix="…"):
 def notice_color(message):
     message = message.replace("失败 0 笔", "").replace("处理中 0 笔", "")
     if any(key in message for key in ("失败", "错误", "异常", "超时", "无法", "未成功", "HTTP 4", "HTTP 5")):
-        return RED
+        return palette.RED
     if any(key in message for key in ("待核对", "不足", "处理中", "暂停", "请先", "等待", "未完成")):
-        return GOLD
+        return palette.GOLD
     if any(key in message for key in ("成功", "已保存", "已签到", "已刷新", "已更新", "已交付", "已启用", "已完成")):
-        return GREEN
-    return SUB
+        return palette.GREEN
+    return palette.SUB
 
 
 class NoticeBar(tk.Frame):
     """宽度只由两侧状态以外的剩余空间决定，任意长度消息均不撑开主窗。"""
 
     def __init__(self, parent, variable):
-        super().__init__(parent, bg=BG)
+        super().__init__(parent, bg=palette.BG)
         self.variable = variable
         self.face = font(self, 13)
-        self.summary = label(self, size=13, bg=BG, justify="left", padx=0, pady=0, borderwidth=0)
+        self.summary = label(self, size=13, bg=palette.BG, justify="left", padx=0, pady=0, borderwidth=0)
         self.more = tk.Button(
-            self, text="查看详情", font=font(self, 12, True), fg=GREEN, bg=BG, bd=0,
-            activebackground=BG, relief="flat", cursor="hand2",
+            self, text="查看详情", font=font(self, 12, True), fg=palette.GREEN, bg=palette.BG, bd=0,
+            activebackground=palette.BG, relief="flat", cursor="hand2",
             command=lambda: show_details(self.winfo_toplevel(), "通知详情", variable.get())
         )
         self.pack_propagate(False)

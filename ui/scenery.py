@@ -6,7 +6,7 @@ import tkinter as tk
 from PIL import Image, ImageDraw, ImageTk
 
 from ui.dpi import on_scale, px
-from ui.theme import BG, PAPER
+from ui.theme import palette
 
 _ROOT = Path(__file__).parent
 # 文件，文字区底色，画面最宽比例，垂直裁切位置（0 为保留顶部，1 为保留底部）。
@@ -22,11 +22,20 @@ SCENES = {
 class Scene(tk.Canvas):
     """按显示尺寸缓存背景，支持在画布上叠加动态数据或原生控件。"""
 
-    def __init__(self, parent, kind, height, bg=BG):
-        super().__init__(parent, height=px(height), width=1, bg=bg, highlightthickness=0)
+    def __init__(self, parent, kind, height, bg=None):
+        super().__init__(parent, height=px(height), width=1, bg=bg or palette.BG, highlightthickness=0)
         self.filename, self.base, self.aspect, self.focus = SCENES[kind]
+        self.kind = kind
+        if kind == "cultivation":
+            self.base = palette.CULTIVATION
         self.art = self.photo = self.size = None
         self.bind("<Configure>", self.draw)
+
+    def hola_theme(self):
+        if self.kind == "cultivation":
+            self.base = palette.CULTIVATION
+        self.size = None
+        self.draw()
 
     def backdrop(self, width, height, reserve=0):
         if self.art is None:
@@ -37,6 +46,8 @@ class Scene(tk.Canvas):
         ratio = self.art.width / self.art.height
         size = max(round(height * ratio), min(width, round(height * self.aspect)))
         picture = self.art.resize((size, round(size / ratio)), Image.Resampling.LANCZOS)
+        if palette.dark:
+            picture = Image.blend(picture, Image.new("RGB", picture.size, self.base), .25)
         x = width - size
         y = round((height - picture.height) * self.focus)
         start = max(0, reserve - x)
@@ -65,7 +76,7 @@ class PageBanner(Scene):
 
     def __init__(self, parent, kind):
         self.compact = kind == "cultivation"
-        super().__init__(parent, kind, 162 if self.compact else 150, PAPER if self.compact else BG)
+        super().__init__(parent, kind, 162 if self.compact else 150, palette.PAPER if self.compact else palette.BG)
         self.content = tk.Frame(self, bg=self.base)
         self.content.bind("<Configure>", self.draw)
         if not self.compact:

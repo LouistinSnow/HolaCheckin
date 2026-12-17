@@ -50,10 +50,13 @@ from ui.notices import NoticeBar, show_details
 from ui.farm import FarmPanel
 from ui.fishing import FishingPanel
 from ui.messaging import MessagePanel
+from ui.leaderboards import Leaderboards
+from ui.palette import MODES
 from ui.scenery import PageBanner
 from ui.wallet import WalletPage
 from ui.theme import (
     setup,
+    switch_theme,
     Action,
     Navigation,
     logo,
@@ -63,14 +66,7 @@ from ui.theme import (
     symbol,
     toggle_switch,
     FONT,
-    BG,
-    PAPER,
-    SUB,
-    GREEN,
-    MINT,
-    INK,
-    GOLD,
-    LINE,
+    palette,
 )
 from ui.updates import UpdatePanel
 
@@ -110,6 +106,7 @@ class Desktop(WalletPage):
         self.jobs = {}
         self.checked = {"normal": set(), "makeup": set()}
         self.current_makeup = None
+        self.preview_count = 0
         self.show_makeup_history = False
         self.show_normal_history = False
         self.edit_id = None
@@ -141,51 +138,54 @@ class Desktop(WalletPage):
         self.wallet_day, self.cultivated_today = None, False
         root.title("Hola")
         root.protocol("WM_DELETE_WINDOW", self.close)
-        setup(root)
+        mode = get_option("Appearance", "light")
+        self.appearance = tk.StringVar(root, mode if mode in MODES else "light")
+        setup(root, self.appearance.get())
         resize_window(root)
 
-        header = tk.Frame(root, bg=PAPER)
+        header = tk.Frame(root, bg=palette.PAPER)
         on_scale(header, lambda: header.configure(height=px(64), padx=px(18)))
         header.pack(fill="x")
         header.pack_propagate(False)
         logo(header).pack(side="left")
-        label(header, "Hola", 24, GREEN, True).pack(side="left", padx=(6, 16))
+        label(header, "Hola", 24, palette.GREEN, True).pack(side="left", padx=(6, 16))
         self.button(header, "帮助", self.open_help).pack(side="right")
         self.button(header, "设置", self.settings_menu).pack(side="right", padx=8)
-        account = tk.Frame(header, bg=PAPER)
+        account = tk.Frame(header, bg=palette.PAPER)
         account.pack(side="right", fill="y", padx=(0, 10))
-        divider = tk.Frame(account, bg=LINE, width=1)
+        divider = tk.Frame(account, bg=palette.LINE, width=1)
         on_scale(divider, lambda: divider.configure(height=px(22)))
         divider.pack(side="left", padx=(0, 5))
         self.balance_badge = ctk.CTkLabel(account, textvariable=self.balance_text, text="", height=32,
-                                         fg_color=MINT, bg_color=PAPER, corner_radius=16, padx=12,
-                                         font=(FONT, 15, "bold"), text_color=GREEN)
+                                         fg_color=palette.MINT, bg_color=palette.PAPER, corner_radius=16, padx=12,
+                                         font=(FONT, 15, "bold"), text_color=palette.GREEN)
         self.balance_badge.pack(side="right", padx=(4, 0))
-        features = tk.Frame(header, bg=PAPER)
+        features = tk.Frame(header, bg=palette.PAPER)
         features.pack(side="left", fill="both", expand=True)
         features.pack_propagate(False)
-        tk.Frame(root, bg=LINE, height=1).pack(fill="x")
-        banner = tk.Frame(root, bg=BG)
+        tk.Frame(root, bg=palette.LINE, height=1).pack(fill="x")
+        banner = tk.Frame(root, bg=palette.BG)
         banner.pack(fill="x")
-        footer = tk.Frame(root, bg=BG)
+        footer = tk.Frame(root, bg=palette.BG)
         on_scale(footer, lambda: footer.configure(padx=px(18), pady=px(6)))
         footer.pack(side="bottom", fill="x")
-        self.credential_label = label(footer, textvariable=self.credential_status, color=GREEN, size=12, bg=BG)
+        self.credential_label = label(footer, textvariable=self.credential_status, color=palette.GREEN, size=12, bg=palette.BG)
         self.credential_label.pack(side="left")
-        tk.Frame(footer, bg="#ccdcd5", width=1, height=px(15)).pack(side="left", padx=px(12))
+        tk.Frame(footer, bg=palette.BORDER, width=1, height=px(15)).pack(side="left", padx=px(12))
         self.version_btn = tk.Button(
-            footer, bg=BG, fg=GREEN, relief="flat", bd=0, cursor="hand2", font=font(root, 12)
+            footer, bg=palette.BG, fg=palette.GREEN, relief="flat", bd=0, cursor="hand2", font=font(root, 12)
         )
         self.version_btn.pack(side="right")
         self.notice_bar = NoticeBar(footer, self.notice)
         self.notice_bar.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        body = tk.Frame(root, bg=BG)
+        body = tk.Frame(root, bg=palette.BG)
         on_scale(body, lambda: body.configure(padx=px(18)))
         body.pack(fill="both", expand=True, pady=(12, 0))
-        self.tabs = Navigation(features, body, ["定时签到", "历史补签", "果果农场", "果果账户", "果果渔场", "消息中心"],
+        self.tabs = Navigation(features, body, ["定时签到", "历史补签", "果果农场", "果果账户", "果果渔场", "消息中心", "排行榜"],
                                self.on_tab, pinned={3: account})
-        normal, makeup, farm, fruit, fishing, messaging = self.tabs.pages
-        self.tab_kinds = dict(zip(map(str, self.tabs.pages), ("normal", "makeup", "farm", "fruit", "fishing", "messaging")))
+        normal, makeup, farm, fruit, fishing, messaging, rankings = self.tabs.pages
+        self.tab_kinds = dict(zip(map(str, self.tabs.pages),
+                                  ("normal", "makeup", "farm", "fruit", "fishing", "messaging", "rank")))
         selected = get_option("DraftSlots", ",".join(SLOT_NAME)).split(",")
         self.normal_slots = {slot: tk.BooleanVar(root, slot in selected) for slot in SLOT_NAME}
         self.normal_switches = {}
@@ -203,6 +203,7 @@ class Desktop(WalletPage):
         self.farm = FarmPanel(self, farm)
         self.fishing = FishingPanel(self, fishing)
         self.messaging = MessagePanel(self, messaging)
+        self.rankings = Leaderboards(self, rankings)
         self.updater = UpdatePanel(self, banner)
         self.version_btn.configure(textvariable=self.updater.status, command=self.updater.details)
         self.refresh()
@@ -216,18 +217,32 @@ class Desktop(WalletPage):
         menu = tk.Menu(
             self.root,
             tearoff=False,
-            bg=PAPER,
+            bg=palette.PAPER,
             font=font(self.root),
-            activebackground=MINT,
-            activeforeground=GREEN,
+            activebackground=palette.MINT,
+            activeforeground=palette.GREEN,
         )
         menu.add_command(label=self.origin or "未设置站点", state="disabled")
         menu.add_command(label="设置站点", command=self.edit_origin)
         menu.add_command(label="设置令牌", command=self.edit_token)
+        choices = tk.Menu(menu, tearoff=False, font=font(self.root))
+        for value, title in MODES.items():
+            choices.add_radiobutton(label=title, variable=self.appearance, value=value, command=self.change_theme)
+        menu.add_cascade(label="外观", menu=choices)
         menu.add_separator()
         menu.add_command(label="版本与更新", command=self.updater.details)
         menu.add_command(label="GitHub 仓库", command=partial(webbrowser.open_new_tab, GITHUB_URL))
         menu.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+
+    def change_theme(self, save=True):
+        mode = self.appearance.get()
+        if switch_theme(self.root, mode):
+            self.messaging.post(dark=palette.dark)
+        if save:
+            try:
+                set_option("Appearance", mode)
+            except OSError:
+                self.notice.set("外观已切换，Windows 未能保存偏好。")
 
     def on_tab(self):
         """切换页面时按需加载农场和最近账单状态。无输入，无返回值。"""
@@ -239,6 +254,8 @@ class Desktop(WalletPage):
             self.fishing.open()
         elif self.active_kind() == "fruit":
             self.load_profile()
+        elif self.active_kind() == "rank":
+            self.rankings.open()
         elif self.active_kind() in self.trees:
             self.show_detail()
 
@@ -249,20 +266,20 @@ class Desktop(WalletPage):
         banner.pack(fill="x", pady=(0, 11))
         top = tk.Frame(banner.content, bg=banner.base)
         top.pack(anchor="w")
-        label(top, "定时签到" if normal else "历史补签", 26, PAPER, True, bg=banner.base).pack(side="left")
+        label(top, "定时签到" if normal else "历史补签", 26, "white", True, bg=banner.base).pack(side="left")
         if normal:
             now = self.button(top, "立即打卡", self.check_now, True)
-            now.configure(fg_color=MINT, text_color=GREEN, hover_color="#b2efd1")
+            now.configure(fg_color=palette.MINT, text_color=palette.GREEN, hover_color=palette.MINT_HOVER)
             now.pack(side="left", padx=(18, 0))
             subtitle = label(banner.content, textvariable=self.next_text, color="#cef0e7", bg=banner.base)
         else:
-            subtitle = label(banner.content, "上月 1 日至昨天    ·    08:00:00 – 22:59:59",
+            subtitle = label(banner.content, "上月 1 日至当前时刻前    ·    08:00:00 – 22:59:59",
                              color="#dde5ff", bg=banner.base)
         subtitle.pack(anchor="w", pady=(px(9), 0))
         form = panel(parent, 14)
         form.shell.pack(fill="x", pady=(0, 12))
         fields = {"dates": [], "date_text": tk.StringVar(self.root, "选择日期")}
-        label(form, "签到日期" if normal else "补签日期", 13, SUB, True).grid(
+        label(form, "签到日期" if normal else "补签日期", 13, palette.SUB, True).grid(
             row=0, column=0, sticky="w", pady=(0, 5)
         )
         datebtn = ttk.Button(form, textvariable=fields["date_text"], command=partial(self.pick_dates, kind))
@@ -270,9 +287,9 @@ class Desktop(WalletPage):
         on_scale(form, lambda: form.grid_columnconfigure(0, weight=1, minsize=px(128)))
         entries = {}
         for col, (slot, title) in enumerate(SLOT_NAME.items(), 1):
-            heading = tk.Frame(form, bg=PAPER)
+            heading = tk.Frame(form, bg=palette.PAPER)
             heading.grid(row=0, column=col, sticky="w", pady=(0, 5))
-            slot_label = label(heading, f"  {title}时段", 13, GOLD if col == 1 else "#534990", True)
+            slot_label = label(heading, f"  {title}时段", 13, palette.GOLD if col == 1 else palette.VIOLET, True)
             symbol(slot_label, slot)
             slot_label.pack(side="left")
             variables = self.normal_slots if normal else self.makeup_slots
@@ -281,7 +298,7 @@ class Desktop(WalletPage):
             toggle.pack(side="left", padx=8)
             switches[slot] = toggle
             variables[slot].trace_add("write", partial(self.update_slots, kind))
-            frame = tk.Frame(form, bg=PAPER)
+            frame = tk.Frame(form, bg=palette.PAPER)
             frame.grid(row=1, column=col, sticky="ew", padx=(0, 12))
             bounds = self.remembered_windows.get((kind, slot), DEFAULT_WINDOWS[slot])
             fields[slot] = tuple(tk.StringVar(self.root, value) for value in bounds)
@@ -289,7 +306,7 @@ class Desktop(WalletPage):
             for i, variable in enumerate(fields[slot]):
                 variable.trace_add("write", partial(self.remember_window, kind, slot, fields[slot]))
                 if i:
-                    label(frame, "–", 13, SUB).pack(side="left", padx=2)
+                    label(frame, "–", 13, palette.SUB).pack(side="left", padx=2)
                 entry = ttk.Entry(frame, textvariable=variable, width=8, justify="center")
                 entry.pack(side="left", fill="x", expand=True)
                 controls.append(entry)
@@ -300,7 +317,7 @@ class Desktop(WalletPage):
             form.grid_columnconfigure(col, weight=2)
         if normal:
             self.normal_fields, self.normal_time_entries = fields, entries
-            label(form, "上限 / 果果", 13, SUB, True).grid(row=0, column=3, sticky="w", pady=(0, 5))
+            label(form, "上限 / 果果", 13, palette.SUB, True).grid(row=0, column=3, sticky="w", pady=(0, 5))
             self.cost = tk.StringVar(self.root, str(self.remembered_cost))
             self.cost.trace_add("write", self.remember_cost)
             ttk.Entry(form, width=7, textvariable=self.cost, justify="center").grid(
@@ -315,7 +332,7 @@ class Desktop(WalletPage):
             self.preview_button.grid(row=1, column=3)
         card = panel(parent, 12)
         card.shell.pack(fill="both", expand=True)
-        controls = tk.Frame(card, bg=PAPER)
+        controls = tk.Frame(card, bg=palette.PAPER)
         controls.pack(fill="x", pady=(0, 10))
         tab = self.button(
             controls, "当前排程" if normal else "本次预览", partial(self.switch_view, kind, False), True
@@ -324,7 +341,7 @@ class Desktop(WalletPage):
         history = self.button(controls, "历史排程" if normal else "历史记录", partial(self.switch_view, kind, True))
         history.pack(side="left", padx=5)
         self.view_buttons[kind] = (tab, history)
-        label(controls, textvariable=self.mark_text[kind], size=13, color=SUB).pack(side="left", padx=7)
+        label(controls, textvariable=self.mark_text[kind], size=13, color=palette.SUB).pack(side="left", padx=7)
         self.button(controls, "刷新", self.refresh).pack(side="right")
         self.button(controls, "更多 ▾", partial(self.more, kind)).pack(side="right", padx=6)
         if normal:
@@ -345,10 +362,11 @@ class Desktop(WalletPage):
             ("menu", "", 48),
         ]
         tree = table(card, cols, many=not normal)
-        tree.empty = tk.Frame(tree, bg=PAPER)
-        label(tree.empty, "还没有签到计划" if normal else "还没有补签预览", 17, INK, True).pack(pady=(0, 7))
-        label(tree.empty, "选择日期和时段，保存草稿后勾选启用。" if normal else "选择过往日期和时段，点击「预览补签和报价」。", 14, SUB).pack()
-        tree.tag_configure("checked", background="#effaf4")
+        tree.empty = tk.Frame(tree, bg=palette.PAPER)
+        label(tree.empty, "还没有签到计划" if normal else "还没有补签预览", 17, palette.INK, True).pack(pady=(0, 7))
+        prompt = "选择日期和时段，保存草稿后勾选启用。" if normal else "选择已过去的时段，今天也可以补签。"
+        label(tree.empty, prompt, 14, palette.SUB).pack()
+        tree.tag_configure("checked", background=palette.CHECKED)
         tree.column("check", stretch=False, anchor="center")
         tree.column("menu", stretch=False, anchor="center")
         self.trees[kind] = tree
@@ -415,13 +433,13 @@ class Desktop(WalletPage):
             used += 1
             row = self.jobs[rid]
             fg, bg = {
-                "scheduled": ("#165bab", "#e0efff"),
-                "succeeded": (GREEN, "#dbf5df"),
-                "missed": ("#a34535", "#fcebe6"),
-                "failed": ("#a34535", "#fcebe6"),
-                "quoted": ("#185cb4", "#e0efff"),
-                "draft": (SUB, "#e9eeec"),
-            }.get(row["state"], (GOLD, "#fff1d6"))
+                "scheduled": (palette.BLUE, palette.BLUE_BG),
+                "succeeded": (palette.GREEN, palette.MINT),
+                "missed": (palette.RED, palette.RED_BG),
+                "failed": (palette.RED, palette.RED_BG),
+                "quoted": (palette.BLUE, palette.BLUE_BG),
+                "draft": (palette.SUB, palette.NEUTRAL),
+            }.get(row["state"], (palette.GOLD, palette.GOLD_BG))
             badge.rid = rid
             badge.configure(text=tree.set(rid, "state"), bg=bg, fg=fg, anchor="center")
             badge.place(
@@ -441,7 +459,7 @@ class Desktop(WalletPage):
         """输入 kind 为当前签到类型。弹出批量和选中项操作菜单，无返回值。"""
         if self.busy:
             return
-        menu = tk.Menu(self.root, tearoff=False, bg=PAPER, font=font(self.root))
+        menu = tk.Menu(self.root, tearoff=False, bg=palette.PAPER, font=font(self.root))
         if kind == "normal":
             menu.add_command(label="编辑时段", command=self.edit)
             menu.add_command(label="归档已完成", command=self.archive_finished)
@@ -573,7 +591,7 @@ class Desktop(WalletPage):
             fields, minimum, maximum = self.normal_fields, today, None
         else:
             minimum = (today.replace(day=1) - timedelta(days=1)).replace(day=1)
-            fields, maximum = self.makeup_fields, today - timedelta(days=1)
+            fields, maximum = self.makeup_fields, today
         picker = CalendarDialog(
             self.root,
             self.tk,
@@ -844,7 +862,9 @@ class Desktop(WalletPage):
         self.draw_rows(rows, focus_id)
         if command in {"makeup-preview", "retry-makeup"}:
             subtotal = sum(row["quoted_cost"] for row in result)
-            self.notice.set(f"已预览 {len(result)} 笔，单项合计 {subtotal} 果果。确认时显示打包费。")
+            skipped = command == "makeup-preview" and len(result) < self.preview_count
+            hint = "已跳过今天尚未开始的时段。" if skipped else ""
+            self.notice.set(f"{hint}已预览 {len(result)} 笔，单项合计 {subtotal} 果果。确认时显示打包费。")
         elif command == "makeup-quote":
             count = len(result["plan_ids"])
             prompt = (
@@ -888,6 +908,8 @@ class Desktop(WalletPage):
     def poll_visible(self):
         """低成本检测外部写入和窗口到期，独立轮询所有在途整单。无输入，无返回值。"""
         self.root.after(1500, self.poll_visible)
+        if self.appearance.get() == "system":
+            self.change_theme(save=False)
         if self.busy or getattr(self, "closing", False):
             return
         self.update_fruit_buttons()
@@ -963,9 +985,9 @@ class Desktop(WalletPage):
             for index, btn in enumerate(self.view_buttons[k]):
                 on = bool(index) == history
                 btn.configure(
-                    fg_color=MINT if on else PAPER,
-                    text_color=GREEN if on else SUB,
-                    hover_color="#caecdd",
+                    fg_color=palette.MINT if on else palette.PAPER,
+                    text_color=palette.GREEN if on else palette.SUB,
+                    hover_color=palette.MINT_HOVER,
                     border_width=0 if on else 1,
                 )
         makeup = [row for row in rows if row["kind"] == "makeup"]
@@ -1095,7 +1117,7 @@ class Desktop(WalletPage):
         """显示令牌是否已配置。无输入，无返回值。"""
         configured = bool(token_for(self.origin))
         self.credential_status.set("●  令牌已设置" if configured else "●  令牌待设置")
-        self.credential_label.configure(fg=GREEN if configured else GOLD)
+        self.credential_label.configure(fg=palette.GREEN if configured else palette.GOLD)
 
     def open_help(self):
         """在应用内打开随附的 UTF-8 使用说明。无输入，无返回值。"""
@@ -1115,8 +1137,8 @@ class Desktop(WalletPage):
             wrap="word",
             font=("Microsoft YaHei UI", 11),
             relief="flat",
-            background="#f8fbfc",
-            foreground="#1e3442",
+            background=palette.BG,
+            foreground=palette.INK,
             padx=15,
             pady=12,
             spacing3=6,
@@ -1136,7 +1158,7 @@ class Desktop(WalletPage):
         token = simpledialog.askstring(
             "设置令牌",
             "签到、账户、农场和渔场分别使用 checkin、fruit、farm、fishing。\n"
-            "消息中心使用 chat 读写，通知与装扮使用 notice、shop。\n"
+            "消息中心使用 chat 读写，通知与装扮使用 notice、shop，排行榜需要 rank 读取权限。\n"
             "建议授予 profile 读取权限，用于核对通讯录身份和区分本人消息。",
             show="●",
             parent=self.root,
@@ -1182,6 +1204,7 @@ class Desktop(WalletPage):
         self.farm.clear()
         self.fishing.clear()
         self.messaging.clear()
+        self.rankings.clear()
         self.current_makeup = None
         self.draw_rows([], None)
         self.refresh()
@@ -1191,6 +1214,8 @@ class Desktop(WalletPage):
             self.load_profile()
         elif self.active_kind() == "fishing":
             self.fishing.open()
+        elif self.active_kind() == "rank":
+            self.rankings.open()
 
     def remember_cost(self, *_trace):
         """把用户最近输入的整数果果上限保存到本机。trace 为 Tk 变量事件。无返回值。"""
@@ -1279,6 +1304,7 @@ class Desktop(WalletPage):
         except CheckinError as exc:
             self.dialog.showerror("历史补签", str(exc), parent=self.root)
             return
+        self.preview_count = len(set(inputs["days"])) * len(slots)
         self.invoke("makeup-preview", origin=self.origin, **inputs)
 
     def enable(self):

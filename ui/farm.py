@@ -2,23 +2,25 @@
 
 from datetime import datetime
 from functools import partial
+from math import ceil
 from time import monotonic, time as epoch_now
 import tkinter as tk
 from tkinter import simpledialog, ttk
 
 from core.farm import farm_enabled, farm_feed_offer, farm_land_offer, farm_time, load_farm_settings, waterable
-from core.manual import action_preview, order_shortages, steal_reason, trade_quantity
+from core.manual import action_preview, duration_text, order_shortages, steal_reason, trade_quantity
 from core.settings import BEIJING, FARM_MODES, CheckinError
 from ui.plots import PlotGrid, SeedGrid, status
 from ui.dpi import font, px
 from ui.notices import NoticeBar, show_details
 from ui.scenery import PageBanner
-from ui.theme import Action, label, panel, table, toggle_switch, GREEN, SUB, PAPER, INK, MINT
+from ui.theme import Action, label, panel, table, toggle_switch, palette
 
 SECTIONS = {
     "plots": "我的农场",
     "orders": "订单中心",
     "inventory": "仓库",
+    "breeding": "育种室",
     "shop": "种子商店",
     "neighbors": "邻居农场",
     "logs": "操作记录",
@@ -31,7 +33,7 @@ def stamp(value):
 
 
 class FarmPanel:
-    """托管状态和六个农场视图。"""
+    """托管状态和各个农场视图。"""
 
     def __init__(self, desktop, parent):
         """输入 desktop 为主窗口，parent 为主页面容器，无单位。无返回值。"""
@@ -47,27 +49,27 @@ class FarmPanel:
         head.pack(anchor="w")
         self.toolbar = tk.Frame(banner.content, bg=banner.base)
         self.toolbar.pack(anchor="w", pady=(px(9), 0))
-        label(head, textvariable=self.heading, size=24, bold=True, color=PAPER, bg=banner.base).pack(side="left")
-        self.badge = label(head, "未加载", 13, MINT, bg=banner.base)
+        label(head, textvariable=self.heading, size=24, bold=True, color="white", bg=banner.base).pack(side="left")
+        self.badge = label(head, "未加载", 13, "#d8f3e6", bg=banner.base)
         self.badge.pack(side="left", padx=12)
         self.badge.configure(cursor="hand2")
         self.badge.bind("<Button-1>", self.show_run_status)
         card = panel(parent, 12)
         card.shell.pack(fill="both", expand=True)
         self.card = card
-        self.nav = tk.Frame(card, bg=PAPER)
+        self.nav = tk.Frame(card, bg=palette.PAPER)
         self.nav.pack(fill="x")
-        self.description = label(card, textvariable=self.summary, size=13, color=SUB)
+        self.description = label(card, textvariable=self.summary, size=13, color=palette.SUB)
         self.description.configure(justify="left")
         self.description.bind("<Configure>", lambda e: self.description.configure(wraplength=max(1, e.width - 6)))
         self.description.pack(fill="x", pady=(10, 4))
-        self.actions = tk.Frame(card, bg=PAPER)
+        self.actions = tk.Frame(card, bg=palette.PAPER)
         self.actions.pack(fill="x", pady=(4, 9))
-        self.bottom = tk.Frame(card, bg=PAPER)
+        self.bottom = tk.Frame(card, bg=palette.PAPER)
         self.bottom.pack(side="bottom", fill="x", pady=(7, 0))
         self.tipline = NoticeBar(card, self.tip)
         self.tipline.pack(side="bottom", fill="x", pady=(6, 0))
-        self.content = tk.Frame(card, bg=PAPER)
+        self.content = tk.Frame(card, bg=palette.PAPER)
         self.content.pack(fill="both", expand=True)
         self.clear()
 
@@ -85,9 +87,9 @@ class FarmPanel:
         self.heading.set("果果农场")
         self.summary.set("")
         self.tip.set("")
-        self.badge.configure(text="尚未加载", fg=MINT)
+        self.badge.configure(text="尚未加载", fg="#d8f3e6")
         self.reset()
-        label(self.content, "查看地块、订单与库存", 19, INK, True).pack(pady=(75, 12))
+        label(self.content, "查看地块、订单与库存", 19, palette.INK, True).pack(pady=(75, 12))
         self.button("刷新农场", self.refresh, True, self.content, side="top")
 
     def reset(self):
@@ -105,8 +107,8 @@ class FarmPanel:
         """输入 text 为标题、action 为回调、primary 为强调标志、parent 为容器、side 为方向、enabled 为可用标志。输出按钮。"""
         b = self.app.button(parent or self.actions, text, action, primary)
         if parent is self.toolbar:
-            b.configure(border_width=0, fg_color=MINT if primary else "#30654e",
-                        text_color=GREEN if primary else PAPER, hover_color="#b4edcc" if primary else "#387960")
+            b.configure(border_width=0, fg_color=palette.MINT if primary else "#30654e",
+                        text_color=palette.GREEN if primary else "white", hover_color=palette.MINT_HOVER if primary else "#387960")
         b.pack(side=side, padx=3)
         b.allowed = enabled
         if not enabled:
@@ -134,6 +136,8 @@ class FarmPanel:
 
     def tick(self):
         """比较托管记录与界面快照。无输入，输出是否发起更新的无单位标志。"""
+        if self.data and self.section == "breeding" and (self.s.get("breedingRoom") or {}).get("job"):
+            self.breeding_progress()
         if not self.data or monotonic() - self.last_refresh < 30:
             return False
         self.last_refresh = monotonic()
@@ -270,10 +274,13 @@ class FarmPanel:
             )
         if d["pending"]:
             self.button("核对上次操作", self.reconcile, True, self.toolbar, "right")
-        section = {"plant": "inventory", "history": "orders"}.get(self.section, self.section)
+        section = {"plant": "inventory", "history": "orders", "breeding_logs": "breeding"}.get(self.section, self.section)
+        job = (s.get("breedingRoom") or {}).get("job")
         for key, name in SECTIONS.items():
             if key == "orders" and self.order_count:
                 name += f" ({self.order_count})"
+            if key == "breeding" and job and farm_time(job["readyUtc"]) <= farm_time(s["serverUtc"]):
+                name += " · 可领"
             self.button(name, partial(self.go, key), key == section, self.nav)
         dog = farm_feed_offer(s)
         summary = (
@@ -293,7 +300,7 @@ class FarmPanel:
 
     def settings(self):
         """按种植模式展示相关字段，切换选项不会在确认前改变托管状态。"""
-        win = tk.Toplevel(self.root, bg=PAPER)
+        win = tk.Toplevel(self.root, bg=palette.PAPER)
         win.title("自动托管设置")
         win.transient(self.root)
         win.bind("<Escape>", lambda _: win.destroy())
@@ -318,15 +325,15 @@ class FarmPanel:
         crop, spare = choice("crop"), choice("spareCrop")
         fill = tk.BooleanVar(win, bool(config.get("spareCrop")))
         feed, steal = tk.BooleanVar(win, config["feed"]), tk.BooleanVar(win, config["steal"])
-        label(body, "种植模式", 15, INK, True).grid(row=0, column=0, sticky="w", pady=(0, px(6)))
+        label(body, "种植模式", 15, palette.INK, True).grid(row=0, column=0, sticky="w", pady=(0, px(6)))
         ttk.Combobox(body, textvariable=mode, values=tuple(FARM_MODES.values()), font=font(win),
                      state="readonly", width=35).grid(row=1, column=0, sticky="ew", pady=(0, px(5)))
         toggle = switch("剩余空地自动种植", fill, 2)
-        caption = label(body, size=13, color=SUB)
+        caption = label(body, size=13, color=palette.SUB)
         caption.grid(row=3, column=0, sticky="w", pady=px(4))
         picker = ttk.Combobox(body, values=tuple(crops), state="readonly", font=font(win))
         picker.grid(row=4, column=0, sticky="ew")
-        note = label(body, size=13, color=GREEN,
+        note = label(body, size=13, color=palette.GREEN,
                      wraplength=px(306), justify="left")
         note.grid(row=5, column=0, sticky="w", pady=px(7))
         ttk.Separator(body).grid(row=6, column=0, sticky="ew", pady=px(10))
@@ -366,7 +373,7 @@ class FarmPanel:
         mode.trace_add("write", update_fields)
         fill.trace_add("write", update_fields)
         update_fields()
-        actions = tk.Frame(body, bg=PAPER)
+        actions = tk.Frame(body, bg=palette.PAPER)
         actions.grid(row=9, column=0, sticky="ew", pady=(px(13), 0))
         Action(actions, "保存并启用", confirm, True).pack(side="right")
         Action(actions, "取消", win.destroy).pack(side="right", padx=px(8))
@@ -444,6 +451,8 @@ class FarmPanel:
             if order:
                 reward = (order.get("rewardSeed") or {}).get("name") or f"加奖 {order['bonus']} 果果"
                 messages.append(f"交付成功 · 货款 {order['saleValue']} 果果 · {reward} · 经验 {order['experience']}")
+            elif r["succeeded"] and self.section == "breeding" and self.s["breedingRoom"].get("job"):
+                messages.append(f"已领取，原种已归还仓库，额外获得 {r['quantity']} 颗种子。")
             elif r["succeeded"]:
                 messages.append(r.get("message") or "操作成功")
         if result["failure"]:
@@ -488,7 +497,7 @@ class FarmPanel:
         self.button(
             "上一页", partial(self.go, self.section, self.page - 1), False, self.bottom, "right", self.page > 1
         )
-        label(self.bottom, f"第 {self.page} / {last} 页", 13, SUB).pack(side="right", padx=8)
+        label(self.bottom, f"第 {self.page} / {last} 页", 13, palette.SUB).pack(side="right", padx=8)
 
     def show_plots(self):
         """显示多选地块与当前允许的操作。无输入，无返回值。"""
@@ -536,7 +545,7 @@ class FarmPanel:
             slots = [
                 int(p["slot"])
                 for p in self.s["plots"]
-                if (waterable(p, now) if action == "Water" else status(p, now)[1] == GREEN)
+                if (waterable(p, now) if action == "Water" else status(p, now)[1] == palette.GREEN)
             ]
         if not slots:
             self.tip.set("请选择地块，或检查是否有可操作的作物。")
@@ -860,7 +869,7 @@ class FarmPanel:
         )
         count = sum(1 for o in b["items"] if o["acceptedUtc"] and not o["completedUtc"] and o["canDeliver"])
         if count:
-            label(self.bottom, f"● 可交付 {count} 单", 14, GREEN, True).pack(side="right", padx=8)
+            label(self.bottom, f"● 可交付 {count} 单", 14, palette.GREEN, True).pack(side="right", padx=8)
 
     def order_detail(self, event=None):
         """输入 event 为选择事件，展示订单明细与回礼概率，无返回值。"""
@@ -1025,12 +1034,118 @@ class FarmPanel:
         if p:
             self.transact(dict(action=action, owner=self.owner, slots=[int(p["slot"])]))
 
+    def show_breeding(self):
+        """只使用库存中的实时批次报价。种子被占用时，显示锁定报价和站点时间。"""
+        room, rules = self.s.get("breedingRoom"), self.s["rules"]
+        self.button("育种记录", partial(self.go, "breeding_logs"), side="right")
+        if not room:
+            label(self.content, "此站点暂未提供育种室。", 16, palette.SUB).pack(pady=px(36))
+            return
+        job = room.get("job")
+        if job:
+            quote = job["quote"]
+            self.collect = self.button("领取成果", partial(self.transact, dict(action="CollectBreeding", id=job["id"])),
+                                       True, enabled=False)
+            label(self.actions, f"已付 {quote['fee']} 果果    ·    额外获得 1 颗的概率 {quote['successPercent']}%",
+                  14, palette.SUB).pack(side="left", padx=px(12))
+            body = tk.Frame(self.content, bg=palette.PAPER)
+            body.place(relx=.5, rely=.48, relwidth=.74, anchor="center")
+            label(body, job["crop"]["name"] + "   × 1", 22, palette.GREEN, True).pack()
+            self.breed_status = label(body, size=16, bold=True)
+            self.breed_status.pack(pady=px(8))
+            self.progress = ttk.Progressbar(body, maximum=100)
+            self.progress.pack(fill="x", pady=px(5))
+            label(body, f"开始 {stamp(job['startedUtc'])}    ·    可领取 {stamp(job['readyUtc'])}    ·    领取时归还原种",
+                  13, palette.SUB).pack(pady=px(6))
+            self.breeding_progress()
+            return
+        unlocked = room["unlocked"]
+        if unlocked:
+            self.breed_button = self.button("开始育种", self.start_breeding, True, enabled=False)
+        else:
+            fee = int(rules["breedingUnlockPrice"])
+            self.button(f"永久解锁 · {fee} 果果", partial(self.transact, dict(action="UnlockBreeding")), True,
+                        enabled=self.manual and rules["purchasesEnabled"] and int(self.s["balance"]) >= fee)
+        label(self.actions, "每次培育 1 颗，领取时归还原种，成功额外获得同品种种子 1 颗。", 13, palette.SUB).pack(
+            side="left", padx=px(8))
+        rows = []
+        for seed in self.data["seeds"]:
+            q = seed.get("breeding")
+            if not q or seed["tutorial"] or int(seed["quantity"]) < 1:
+                continue
+            crop = seed["crop"]
+            source = "商城赠种" if crop.get("shopGift") else "订单奖励" if crop.get("orderOnly") else "普通"
+            rows.append((seed, (crop["name"], source, seed["quantity"], f"{q['fee']} 果果",
+                                duration_text(q["durationSeconds"]), f"{q['successPercent']}%")))
+        self.listing([("crop", "品种", 155), ("type", "类型", 115), ("available", "可用种子", 95),
+                      ("fee", "单次费用", 108), ("time", "育种耗时", 118), ("chance", "成功率", 90)],
+                     rows, self.select_breeding)
+        if rows:
+            self.tree.selection_set("0")
+            self.select_breeding()
+        else:
+            self.tip.set("仓库暂无可培育的种子。新手种子不能育种。")
+
+    def select_breeding(self, event=None):
+        seed = self.pick()
+        if not seed:
+            return
+        q, room = seed["breeding"], self.s["breedingRoom"]
+        price = q["fee"] if room["unlocked"] else self.s["rules"]["breedingUnlockPrice"]
+        if self.data["pending"]:
+            self.tip.set("请先核对上次农场操作。")
+        elif self.data["active"]:
+            self.tip.set("已开启托管，暂停全部后可手动育种。")
+        elif not self.manual:
+            self.tip.set("站点已暂停农场操作。")
+        elif not self.s["rules"]["purchasesEnabled"]:
+            self.tip.set("站点已暂停解锁和开始育种。")
+        elif int(self.s["balance"]) < int(price):
+            self.tip.set("果果不足。请核对当前余额。")
+        elif not room["unlocked"]:
+            self.tip.set("解锁后可从下列库存批次中选择原种。")
+        elif str(q["version"]) != str(self.s["version"]):
+            self.tip.set("批次报价已变化，请刷新农场。")
+        else:
+            basis = "最高收成总价" if q.get("usesHarvestValue") else "种子价格"
+            self.tip.set(f"{seed['crop']['name']} · 按{basis} {q['basisPrice']} 果果计费 · "
+                         f"预计余额 {int(self.s['balance']) - int(price)} 果果")
+        if room["unlocked"]:
+            self.breed_button.allowed = (self.manual and self.s["rules"]["purchasesEnabled"]
+                                         and int(self.s["balance"]) >= int(price)
+                                         and str(q["version"]) == str(self.s["version"]))
+            self.update_buttons()
+
+    def start_breeding(self):
+        seed = self.pick()
+        if seed:
+            self.transact(dict(action="StartBreeding", id=seed["id"]))
+
+    def breeding_progress(self):
+        job = self.s["breedingRoom"]["job"]
+        start, ready = farm_time(job["startedUtc"]), farm_time(job["readyUtc"])
+        now = farm_time(self.s["serverUtc"]) + monotonic() - self.received
+        remaining = max(0, ready - now)
+        self.progress.configure(value=max(0, 100 * (1 - remaining / max(1, ready - start))))
+        self.breed_status.configure(text="培育完成，可以领取" if not remaining else
+                                    "距领取还有 " + duration_text(ceil(remaining)))
+        self.collect.allowed = self.manual and not remaining
+        self.update_buttons()
+
+    def show_breeding_logs(self):
+        self.button("返回育种室", partial(self.go, "breeding"))
+        label(self.actions, "仅显示当前农场记录页中的育种操作", 13, palette.SUB).pack(side="left", padx=px(10))
+        self.show_logs()
+
     def show_logs(self):
         """分页查看当前账号的服务端操作记录。无输入，无返回值。"""
         self.pager(30)
+        items = self.data["page"]["items"]
+        if self.section == "breeding_logs":
+            items = [r for r in items if "breed" in r["kind"].lower() or "育种" in r["kind"] + r["text"]]
         self.listing(
             [("date", "北京时间", 150), ("type", "类别", 150), ("text", "操作内容", 565)],
-            [(r, (stamp(r["createdUtc"]), r["kind"], r["text"])) for r in self.data["page"]["items"]],
+            [(r, (stamp(r["createdUtc"]), r["kind"], r["text"])) for r in items],
         )
         self.tree.bind("<<TreeviewSelect>>", self.log_detail)
 

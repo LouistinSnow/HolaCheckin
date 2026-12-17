@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageTk
 from core import messaging
 from core.settings import CheckinError, identity_key, parse_origin, token_for
 from ui.dpi import px
-from ui.theme import Action, BG, GREEN, RED, SUB, label
+from ui.theme import Action, label, palette
 from ui.webhost import HERE, build_host
 
 
@@ -117,13 +117,13 @@ class MessagePanel:
         self.epoch = self.next_poll = self.unread = 0
         self.polling = False
         self.button = app.tabs.buttons[5][0]
-        self.holder = tk.Frame(parent, bg=BG)
+        self.holder = tk.Frame(parent, bg=palette.BG)
         self.holder.pack(fill="both", expand=True)
         self.holder.bind("<Configure>", self.fit)
         self.holder.hola_scale = lambda: self.count(self.unread, force=True)
-        self.placeholder = tk.Frame(self.holder, bg=BG)
-        label(self.placeholder, "消息中心", 24, GREEN, True, BG).pack()
-        self.info = label(self.placeholder, color=SUB, bg=BG, wraplength=px(470))
+        self.placeholder = tk.Frame(self.holder, bg=palette.BG)
+        label(self.placeholder, "消息中心", 24, palette.GREEN, True, palette.BG).pack()
+        self.info = label(self.placeholder, color=palette.SUB, bg=palette.BG, wraplength=px(470))
         self.info.pack(pady=px(14))
         self.start = Action(self.placeholder, "设置站点", self.connect, True, width=130)
         self.start.pack()
@@ -146,7 +146,7 @@ class MessagePanel:
             w, h = px(20 if value < 10 else 29), px(19)
             img = Image.new("RGBA", (w, h))
             pen = ImageDraw.Draw(img)
-            pen.rounded_rectangle((0, 0, w-1, h-1), h//2, fill=RED)
+            pen.rounded_rectangle((0, 0, w-1, h-1), h//2, fill=palette.RED)
             try:
                 face = ImageFont.truetype("arialbd.ttf", px(12))
             except OSError:
@@ -175,7 +175,7 @@ class MessagePanel:
         self.visible = visible
         if self.view and self.ready:
             self.view.send("show", visible=visible)
-            self.post(active=visible)
+            self.post(active=visible, dark=palette.dark)
         elif visible and not self.view:
             self.open()
 

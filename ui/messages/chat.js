@@ -275,6 +275,7 @@ async function refreshItems(c,m=null) {
         if(i>=0 && JSON.stringify(c.messages[i])!==JSON.stringify(item)) {c.messages[i]=item;changed=true;}
     }
     if(changed)drawFeed(c,'auto');
+    if(m) return latest[0];
 }
 const pendingSends = new Map();
 // 同一窗口内只有回执确认后才丢弃原 nonce，断线重试不会生成第二个红包或订单。

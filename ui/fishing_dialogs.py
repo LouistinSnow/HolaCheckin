@@ -13,7 +13,7 @@ from core.fishing_plans import (
 from core.settings import CheckinError
 from ui.dpi import font, px
 from ui.fishing_log import countdown
-from ui.theme import Action, BG, GOLD, GREEN, INK, PAPER, SUB, label, row_hover, toggle_switch
+from ui.theme import Action, label, row_hover, toggle_switch, palette
 
 
 def plan_names(places, rule):
@@ -61,19 +61,19 @@ def plan_summary(home, options, now):
 class Dialog:
     def __init__(self, parent, title, subtitle):
         self.parent = parent
-        win = self.window = tk.Toplevel(parent, bg=PAPER)
+        win = self.window = tk.Toplevel(parent, bg=palette.PAPER)
         win.title(title)
         win.transient(parent)
         win.resizable(False, False)
         win.bind("<Escape>", lambda e: self.close())
         win.protocol("WM_DELETE_WINDOW", self.close)
-        self.body = tk.Frame(win, bg=PAPER, padx=px(21), pady=px(18))
+        self.body = tk.Frame(win, bg=palette.PAPER, padx=px(21), pady=px(18))
         self.body.pack(fill="both", expand=True)
-        label(self.body, title, 19, INK, True).pack(anchor="w")
-        label(self.body, subtitle, 13, SUB).pack(anchor="w", pady=(px(3), px(12)))
+        label(self.body, title, 19, palette.INK, True).pack(anchor="w")
+        label(self.body, subtitle, 13, palette.SUB).pack(anchor="w", pady=(px(3), px(12)))
 
     def actions(self, text=None):
-        row = tk.Frame(self.body, bg=PAPER)
+        row = tk.Frame(self.body, bg=palette.PAPER)
         row.pack(fill="x", pady=(px(15), 0))
         if text:
             Action(row, text, self.accept, True).pack(side="right", padx=(px(8), 0))
@@ -98,7 +98,7 @@ class ProtectionDialog(Dialog):
         super().__init__(panel.root, "稀有度保护", "勾选的鱼不会自动出售。手动出售时仍可选择它们。")
         names = rarities(panel.data["snapshot"])
         readonly = panel.data["active"]
-        grid = tk.Frame(self.body, bg=PAPER)
+        grid = tk.Frame(self.body, bg=palette.PAPER)
         grid.pack(fill="x")
         self.checks = {}
         for i, name in enumerate(names):
@@ -109,7 +109,7 @@ class ProtectionDialog(Dialog):
             if readonly:
                 button.configure(state="disabled")
         label(self.body, "暂停托管后可修改保护范围。" if readonly else "稀有度缺失或与图鉴不符时，自动保留。",
-              13, GREEN, bg=BG, padx=px(9), pady=px(8)).pack(fill="x", pady=(px(9), 0))
+              13, palette.GREEN, bg=palette.BG, padx=px(9), pady=px(8)).pack(fill="x", pady=(px(9), 0))
         self.actions(None if readonly else "保存设置")
 
     def accept(self):
@@ -126,13 +126,13 @@ class PlanDialog(Dialog):
         self.rules = self.options["plans"]
         self.places = spot_options(self.home)
         super().__init__(panel.root, "定时钓鱼计划", "每天按北京时间重复。时段重叠时优先执行靠前的计划，计划内自动配饵。")
-        bar = tk.Frame(self.body, bg="#edf8f4", padx=px(10), pady=px(6))
+        bar = tk.Frame(self.body, bg=palette.SOFT, padx=px(10), pady=px(6))
         bar.pack(fill="x", pady=(0, px(10)))
-        self.live = label(bar, size=13, color=GREEN, bold=True, bg=bar["bg"], width=1)
+        self.live = label(bar, size=13, color=palette.GREEN, bold=True, bg=bar["bg"], width=1)
         self.live.pack(fill="x")
-        self.upcoming = label(bar, size=13, color=SUB, bg=bar["bg"], width=1)
+        self.upcoming = label(bar, size=13, color=palette.SUB, bg=bar["bg"], width=1)
         self.upcoming.pack(fill="x")
-        table = tk.Frame(self.body, bg=PAPER)
+        table = tk.Frame(self.body, bg=palette.PAPER)
         table.pack(fill="both", expand=True)
         keys = ["index", "time", "spot", "target", "enabled"]
         self.tree = ttk.Treeview(table, columns=keys, show="headings", height=4, selectmode="browse")
@@ -140,18 +140,18 @@ class PlanDialog(Dialog):
                                     (55, 156, 190, 116, 74)):
             self.tree.column(key, width=px(width), anchor="center")
             self.tree.heading(key, text=name, anchor="center")
-        self.tree.tag_configure("disabled", foreground=SUB)
-        self.tree.tag_configure("on", foreground=GREEN)
-        self.tree.tag_configure("alt", background="#f7faf9")
+        self.tree.tag_configure("disabled", foreground=palette.SUB)
+        self.tree.tag_configure("on", foreground=palette.GREEN)
+        self.tree.tag_configure("alt", background=palette.STRIPE)
         row_hover(self.tree)
         scroll = ttk.Scrollbar(table, command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.tree.pack(fill="both", expand=True)
-        self.empty = label(self.tree, "还没有计划，点击「新增」选择钓点和时段", 14, SUB)
+        self.empty = label(self.tree, "还没有计划，点击「新增」选择钓点和时段", 14, palette.SUB)
         self.tree.bind("<<TreeviewSelect>>", self.update_controls)
         self.tree.bind("<Double-1>", lambda _: self.edit(self.index()))
-        controls = tk.Frame(self.body, bg=PAPER)
+        controls = tk.Frame(self.body, bg=palette.PAPER)
         controls.pack(fill="x", pady=px(10))
         self.buttons = {}
         if not self.readonly:
@@ -162,15 +162,15 @@ class PlanDialog(Dialog):
                 button.pack(side="left", padx=(0, px(7)))
                 self.buttons[title] = button
         else:
-            label(controls, "暂停托管后可以编辑计划和默认行为。", 13, GREEN).pack(anchor="w")
-        fallback = tk.Frame(self.body, bg=PAPER)
+            label(controls, "暂停托管后可以编辑计划和默认行为。", 13, palette.GREEN).pack(anchor="w")
+        fallback = tk.Frame(self.body, bg=palette.PAPER)
         fallback.pack(fill="x")
         fallback.columnconfigure((0, 1), weight=1, uniform="behavior")
         self.modes = {}
         for i, (key, name, waiting) in enumerate((("outside", "非计划时段", "等待下一条计划"),
                                                   ("unavailable", "计划钓点暂不可用", "等待钓点开放"))):
             gap = (0, px(6)) if i == 0 else (px(6), 0)
-            label(fallback, name, 13, SUB, True).grid(row=0, column=i, sticky="w", padx=gap, pady=(0, px(4)))
+            label(fallback, name, 13, palette.SUB, True).grid(row=0, column=i, sticky="w", padx=gap, pady=(0, px(4)))
             combo = self.modes[key] = ttk.Combobox(fallback, width=1, font=font(fallback),
                                                     values=("按主面板设置钓鱼", waiting), state="readonly")
             combo.grid(row=1, column=i, sticky="ew", padx=gap)
@@ -266,23 +266,23 @@ class RuleEditor(Dialog):
         self.spot = self.field("水域 / 钓点")
         self.spot.configure(values=[f"{a['region']['name']}   /   {s['name']}    ·    Lv. {a['region']['requiredLevel']}"
                                     for a, s, _ in self.places])
-        self.opening = label(self.body, size=13, color=GREEN, wraplength=px(385), justify="left")
+        self.opening = label(self.body, size=13, color=palette.GREEN, wraplength=px(385), justify="left")
         self.opening.pack(anchor="w", pady=(px(4), px(9)))
         self.target = self.field("目标鱼种")
-        self.bait = label(self.body, size=13, color=SUB, width=1)
+        self.bait = label(self.body, size=13, color=palette.SUB, width=1)
         self.bait.pack(fill="x", pady=(px(4), px(10)))
-        times = tk.Frame(self.body, bg=BG, padx=px(12), pady=px(10))
+        times = tk.Frame(self.body, bg=palette.BG, padx=px(12), pady=px(10))
         times.pack(fill="x")
         times.columnconfigure((0, 1), weight=1, uniform="times")
         self.clocks = []
         for col, caption in enumerate(("开始时间", "结束时间")):
-            label(times, caption, 13, SUB, True, bg=BG).grid(row=0, column=col, sticky="w", pady=(0, px(5)))
-            frame = tk.Frame(times, bg=BG)
+            label(times, caption, 13, palette.SUB, True, bg=palette.BG).grid(row=0, column=col, sticky="w", pady=(0, px(5)))
+            frame = tk.Frame(times, bg=palette.BG)
             frame.grid(row=1, column=col, sticky="w")
             pair = []
             for maximum in (23, 59):
                 if pair:
-                    label(frame, "  :  ", 14, INK, True, bg=BG).pack(side="left")
+                    label(frame, "  :  ", 14, palette.INK, True, bg=palette.BG).pack(side="left")
                 spin = ttk.Spinbox(frame, from_=0, to=maximum, wrap=True, width=3, justify="center",
                                    font=font(frame, 15, True), format="%02.0f")
                 spin.pack(side="left")
@@ -301,7 +301,7 @@ class RuleEditor(Dialog):
         self.actions("确定")
 
     def field(self, caption):
-        label(self.body, caption, 13, SUB, True).pack(anchor="w", pady=(0, px(4)))
+        label(self.body, caption, 13, palette.SUB, True).pack(anchor="w", pady=(0, px(4)))
         combo = ttk.Combobox(self.body, width=41, font=font(self.body), state="readonly")
         combo.pack(fill="x")
         return combo
@@ -327,13 +327,13 @@ class RuleEditor(Dialog):
         _, spot, species = self.places[self.spot.current()]
         index = self.target.current()
         if not index:
-            self.bait.configure(text="不限鱼种时优先选择本竿花费最低的鱼饵。", fg=SUB)
+            self.bait.configure(text="不限鱼种时优先选择本竿花费最低的鱼饵。", fg=palette.SUB)
             return
         try:
             choice = recommend(self.dialog.home, species[index - 1]["code"], spot["code"])
-            self.bait.configure(text=f"自动配饵    {choice['bait']['name']}    ·    当前 {choice['cost']} 果果 / 竿", fg=SUB)
+            self.bait.configure(text=f"自动配饵    {choice['bait']['name']}    ·    当前 {choice['cost']} 果果 / 竿", fg=palette.SUB)
         except CheckinError as exc:
-            self.bait.configure(text=str(exc), fg=GOLD)
+            self.bait.configure(text=str(exc), fg=palette.GOLD)
 
     def accept(self):
         ui = self.dialog.panel.app.dialog

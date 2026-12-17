@@ -13,7 +13,7 @@ import zipfile
 from core.settings import APP_VERSION, CheckinError, FROZEN, GITHUB_URL
 from core import releases
 from ui.dpi import font, px
-from ui.theme import Action, label, GOLD, PAPER, SUB
+from ui.theme import Action, label, palette
 
 
 class UpdatePanel:
@@ -29,10 +29,10 @@ class UpdatePanel:
         self.status = tk.StringVar(self.root, f"Hola v{APP_VERSION}")
         self.message = tk.StringVar(self.root)
         self.check_error = tk.StringVar(self.root)
-        self.bar = tk.Frame(banner, bg="#fff0d5", padx=20, pady=6)
-        label(self.bar, textvariable=self.message, color=GOLD, bold=True, bg="#fff0d5").pack(side="left")
+        self.bar = tk.Frame(banner, bg=palette.GOLD_BG, padx=20, pady=6)
+        label(self.bar, textvariable=self.message, color=palette.GOLD, bold=True, bg=palette.GOLD_BG).pack(side="left")
         for title, fn in (("稍后提醒", self.later), ("查看详情", self.details)):
-            tk.Button(self.bar, text=title, command=fn, fg=GOLD, bg="#fff0d5", bd=0, cursor="hand2").pack(
+            tk.Button(self.bar, text=title, command=fn, fg=palette.GOLD, bg=palette.GOLD_BG, bd=0, cursor="hand2").pack(
                 side="right", padx=10
             )
         self.now = Action(self.bar, "立即更新", self.install_or_download, True)
@@ -97,22 +97,22 @@ class UpdatePanel:
             for child in win.winfo_children():
                 child.destroy()
         else:
-            win = self.detail_win = tk.Toplevel(self.root, bg=PAPER)
+            win = self.detail_win = tk.Toplevel(self.root, bg=palette.PAPER)
             win.title("版本与更新")
             win.transient(self.root)
         frame = ttk.Frame(win, padding=px(18))
         frame.pack(fill="both", expand=True)
         label(frame, f"Hola   v{APP_VERSION}", 22, bold=True).pack(anchor="w")
-        label(frame, textvariable=self.status, color=GOLD).pack(anchor="w", pady=7)
+        label(frame, textvariable=self.status, color=palette.GOLD).pack(anchor="w", pady=7)
         if self.check_error.get():
-            label(frame, textvariable=self.check_error, color=GOLD, wraplength=px(410), justify="left").pack(
+            label(frame, textvariable=self.check_error, color=palette.GOLD, wraplength=px(410), justify="left").pack(
                 anchor="w", pady=(0, px(8))
             )
         url = GITHUB_URL + "/releases"
         if self.info:
             url += "/tag/" + quote(self.info["tag"], safe="")
             box = tk.Text(frame, width=54, height=9, wrap="char", font=font(win, 13), relief="flat",
-                          bg="#f2f6f4", padx=px(8), pady=px(8))
+                          bg=palette.BG, padx=px(8), pady=px(8))
             box.insert("1.0", self.info["notes"] or "暂无更新说明")
             box.configure(state="disabled")
             box.pack(fill="x", pady=6)
@@ -126,7 +126,7 @@ class UpdatePanel:
                 variable=var,
                 command=lambda: releases.save_options([v.get() for v in flags]),
             ).pack(anchor="w")
-        label(frame, "自动安装仅适用于打包版，源码版通过发布页下载。", 13, SUB).pack(pady=(6, 14))
+        label(frame, "自动安装仅适用于打包版，源码版通过发布页下载。", 13, palette.SUB).pack(pady=(6, 14))
         Action(frame, "打开发布页", lambda: webbrowser.open_new_tab(url)).pack(side="left")
         Action(frame, "重新检查", self.recheck).pack(side="left", padx=6)
         if self.info and self.info["order"] > 0:

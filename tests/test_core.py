@@ -75,6 +75,34 @@ class CheckinTests(unittest.TestCase):
         )
         self.enterContext(patch("core.checkin.origin_setting", return_value=self.site))
 
+    def test_today_makeup_skips_future_slots_and_clamps_seconds(self):
+        self.now = self.now.replace(hour=15, minute=30, microsecond=998000)
+        with patch("core.timing.randbelow", side_effect=lambda n: n-1):
+            rows = self.service.preview_makeup(["2026-12-11", self.day], "14:00", "16:00", self.site,
+                                               evening_start="19:00", evening_end="21:00")
+            self.assertEqual(len(rows), 3)
+            item = next(r for r in rows if r["day"] == self.day)
+            self.assertEqual(item["chosen_at"], "2026-12-12T15:29:59+08:00")
+            self.assertEqual(self.service.redraw(item["id"])["chosen_at"], "2026-12-12T15:29:58+08:00")
+        self.assertEqual(self.api.quote.call_count, 4)
+
+    def test_makeup_bounds_and_confirmation_after_clock_change(self):
+        svc = self.service
+        for day, start, end in ((self.day,"08:10","08:11"), (self.day,"07:00","07:59"),
+                                ("2026-12-13","08:00","12:00"), ("2026-10-31","08:00","09:00")):
+            with self.assertRaises(CheckinError):
+                svc.preview_makeup([day], start, end, self.site)
+        self.api.quote.assert_not_called()
+        row, = svc.preview_makeup([self.day], "08:09:59", "08:30", self.site)
+        self.assertEqual(row["window_end"], "2026-12-12T08:09:59+08:00")
+        self.now -= timedelta(seconds=1)
+        with self.assertRaises(CheckinError):
+            svc.confirm_makeup(row["batch_id"], 3)
+        self.api.request.assert_not_called()
+        self.now += timedelta(seconds=1)
+        self.assertEqual(svc.confirm_makeup(row["batch_id"], 3)[0]["state"], "succeeded")
+        self.assertEqual(json.loads(self.api.request.call_args.kwargs["body"])["targetTime"], "08:09:59")
+
     def plan(self):
         """建立今日两条排程。无输入，返回两条计划记录，金额为果果。"""
         self.service.save_normal([self.day], "08:30", "10:00", 5, evening_start="19:00", evening_end="21:00")

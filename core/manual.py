@@ -6,6 +6,61 @@ from datetime import datetime
 from core.settings import CheckinError
 
 
+def duration_text(seconds):
+    hours, remainder = divmod(int(seconds), 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def breeding_preview(data, intent):
+    """按服务器的批次报价确认费用。领取绑定任务编号，不能复用原种批次编号。"""
+    s, action = data["snapshot"], intent["action"]
+    rules, room = s["rules"], s.get("breedingRoom")
+    if not s["isOwner"] or not s["opened"] or not room or not rules["enabled"] or rules["readOnly"]:
+        raise CheckinError("当前农场的育种室不可用。")
+    job = room.get("job")
+    guard, fields = {"version": str(s["version"])}, {}
+    if action == "CollectBreeding":
+        if not job or not job.get("id") or job["id"] != intent.get("id"):
+            raise CheckinError("育种任务已变化，请刷新后重新选择。")
+        if datetime.fromisoformat(s["serverUtc"]) < datetime.fromisoformat(job["readyUtc"]):
+            raise CheckinError("尚未到达育种领取时间。")
+        fields["itemId"] = job["id"]
+        guard["readyUtc"] = job["readyUtc"]
+        text = (f"领取「{job['crop']['name']}」的育种结果？原种将归还仓库，"
+                f"有 {job['quote']['successPercent']}% 的概率额外获得 1 颗。无需再次付费。")
+    else:
+        if not rules["purchasesEnabled"] or job:
+            raise CheckinError("当前暂停购买或已有育种任务。")
+        if action == "UnlockBreeding":
+            if room["unlocked"]:
+                raise CheckinError("育种室已解锁。")
+            fee = int(rules["breedingUnlockPrice"])
+            text = "永久解锁育种室？每次可培育 1 颗种子，开始育种时另行计费。"
+        else:
+            if not room["unlocked"]:
+                raise CheckinError("请先解锁育种室。")
+            seed = next((b for b in data["seeds"] if b.get("id") and b["id"] == intent.get("id")), None)
+            if not seed or seed["tutorial"] or int(seed["quantity"]) < 1 or not seed.get("breeding"):
+                raise CheckinError("该批次无可培育的种子，请刷新仓库。")
+            quote = seed["breeding"]
+            if str(quote["version"]) != guard["version"]:
+                raise CheckinError("育种报价已过期，请刷新农场。")
+            fee, seconds, chance = int(quote["fee"]), int(quote["durationSeconds"]), int(quote["successPercent"])
+            if seconds <= 0 or not 1 <= chance <= 100:
+                raise CheckinError("站点的育种报价不完整，请刷新农场。")
+            fields["itemId"] = seed["id"]
+            guard.update(quantity=seed["quantity"], quote=quote, crop=seed["crop"]["code"])
+            text = (f"培育「{seed['crop']['name']}」？占用 1 颗种子，耗时 {duration_text(seconds)}。\n"
+                    f"领取时归还原种，有 {chance}% 的概率额外获得 1 颗同品种种子。")
+        balance = int(s["balance"])
+        if fee <= 0 or balance < fee:
+            raise CheckinError("果果余额不足或育种费用无效。")
+        guard.update(fee=fee, balance=balance)
+        text += f"\n本次扣除 {fee} 果果，预计余额 {balance - fee} 果果。"
+    return {"action": action, "fields": fields, "guard": guard, "text": text}
+
+
 def trade_quantity(group):
     """输入 group 为一组收成。输出扣除订单预留后的最大可售个数（标量，个）。"""
     return max(0, int(group["quantity"]) - int(group.get("reservedQuantity", 0)))
@@ -55,6 +110,8 @@ def action_preview(data, intent):
     s, action = data["snapshot"], intent["action"]
     rules = s["rules"]
     fields, guard = {}, {"version": str(s["version"])}
+    if action in {"UnlockBreeding", "StartBreeding", "CollectBreeding"}:
+        return breeding_preview(data, intent)
     if action == "BuySeeds":
         crop = next((c for c in rules["crops"] if c["code"] == intent["code"]), None)
         if not (

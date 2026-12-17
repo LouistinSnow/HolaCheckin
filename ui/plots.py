@@ -7,7 +7,7 @@ from PIL import ImageTk
 
 from core.settings import BEIJING
 from core.farm import farm_time
-from ui.theme import GREEN, SUB, GOLD, INK, LINE
+from ui.theme import palette
 from ui.dpi import factor, font, px
 from ui.crops import bed_icon
 
@@ -15,19 +15,19 @@ from ui.crops import bed_icon
 def status(plot, now):
     """输入 plot 为地块，now 为服务器 Unix 秒。输出状态文字和颜色两个字符串（无单位）。"""
     if not plot["unlocked"]:
-        return "未开垦", SUB
+        return "未开垦", palette.SUB
     if not plot["crop"]:
-        return "等待播种", SUB
+        return "等待播种", palette.SUB
     due = farm_time(plot["matureUtc"])
     if due and due <= now:
-        return "● 已成熟", GREEN
+        return "● 已成熟", palette.GREEN
     if due:
         days = (
             datetime.fromtimestamp(due, BEIJING).date() - datetime.fromtimestamp(now, BEIJING).date()
         ).days
         stamp = datetime.fromtimestamp(due, BEIJING).strftime("%m-%d %H:%M" if days else "%H:%M")
-        return stamp + " 成熟", INK
-    return "生长中", GOLD
+        return stamp + " 成熟", palette.INK
+    return "生长中", palette.GOLD
 
 
 def draw_bed(canvas, x, y, plot, mature):
@@ -75,7 +75,7 @@ class PlotGrid(FarmGrid):
 
     def __init__(self, parent, snapshot, selected, changed):
         """输入 parent 为容器、snapshot 为农场快照、selected 为地块编号集合、changed 为选择回调，无单位。无返回值。"""
-        super().__init__(parent, bg="white", highlightthickness=0, height=px(150))
+        super().__init__(parent, bg=palette.PAPER, highlightthickness=0, height=px(150))
         self.pitch = 132
         self.snapshot, self.selected, self.changed = snapshot, selected, changed
         self.received = monotonic()
@@ -113,11 +113,11 @@ class PlotGrid(FarmGrid):
                 y,
                 right,
                 y + self.pitch - 10,
-                outline=GREEN if on else LINE,
+                outline=palette.GREEN if on else palette.LINE,
                 width=px(2) if on else 1,
-                fill="#effaf4" if on else "#f9fcfa" if color == GREEN else "white",
+                fill=palette.CHECKED if on else palette.STRIPE if color == palette.GREEN else palette.PAPER,
             )
-            draw_bed(self, x + 54, y + 64 * spacing, p, color == GREEN)
+            draw_bed(self, x + 54, y + 64 * spacing, p, color == palette.GREEN)
             soil = f"  ·  土壤 {p['soilLevel']} 级" if p["unlocked"] else ""
             name = p["crop"]["name"] if p["crop"] else "空地" if p["unlocked"] else "未开垦"
             water = f"已浇水 {p['waterCount']}/{p['maxWaters']}" if p["crop"] else ""
@@ -132,13 +132,13 @@ class PlotGrid(FarmGrid):
                 progress = min(1, max(0, (now - start) / (mature - start)))
                 a, b = x + 16, right - 16
                 bottom = y + self.pitch - 18
-                self.create_rectangle(a, bottom-4, b, bottom, fill="#e1eee6", outline="")
+                self.create_rectangle(a, bottom-4, b, bottom, fill=palette.LINE, outline="")
                 self.create_rectangle(a, bottom-4, a+(b-a)*progress, bottom, fill="#36a476", outline="")
             for text, dy, fg, size in (
-                (f"{slot:02d} 号地{soil}", 19, SUB, 12),
-                (name, 45, INK, 18),
+                (f"{slot:02d} 号地{soil}", 19, palette.SUB, 12),
+                (name, 45, palette.INK, 18),
                 (note, 72, color, 14),
-                (water, 95, SUB, 12),
+                (water, 95, palette.SUB, 12),
             ):
                 self.create_text(
                     x + 108,
@@ -149,7 +149,7 @@ class PlotGrid(FarmGrid):
                     anchor="w",
                 )
             self.create_text(
-                right - 16, y + 18 * spacing, text="✓" if on else "□", fill=GREEN if on else "#9aafa6", font=font(self, 17)
+                right - 16, y + 18 * spacing, text="✓" if on else "□", fill=palette.GREEN if on else "#9aafa6", font=font(self, 17)
             )
         self.finish_grid(len(self.snapshot["plots"]))
 
@@ -159,7 +159,7 @@ class SeedGrid(FarmGrid):
 
     def __init__(self, parent, rows, code, choose):
         """输入 parent 为容器、rows 为 N 项商品及价格（果果）、code 为选中编码、choose 为选择回调。无返回值。"""
-        super().__init__(parent, bg="white", height=px(140), highlightthickness=0)
+        super().__init__(parent, bg=palette.PAPER, height=px(140), highlightthickness=0)
         self.pitch = 134
         self.rows, self.code, self.choose = rows, code, choose
         self.bind("<Configure>", self.draw)
@@ -189,19 +189,19 @@ class SeedGrid(FarmGrid):
                 y,
                 x + self.width - 9,
                 y + 124,
-                outline=GREEN if selected else LINE,
+                outline=palette.GREEN if selected else palette.LINE,
                 width=px(2) if selected else 1,
-                fill="#effaf4" if selected else "white",
+                fill=palette.CHECKED if selected else palette.PAPER,
             )
             draw_bed(self, x + 54, y + 57, dict(crop=crop, unlocked=True), True)
             self.create_text(
-                x + 54, y + 104, text=state, font=font(self, 12), fill=GREEN if state == "可购买" else GOLD
+                x + 54, y + 104, text=state, font=font(self, 12), fill=palette.GREEN if state == "可购买" else palette.GOLD
             )
             for text, dy, fg, size in (
-                (name, 21, INK, 17),
-                (f"{cost} 果果 / 包", 48, GREEN, 15),
-                (f"{minutes} 分钟  ·  产量 {count} 个", 74, SUB, 12),
-                (f"售价 {price}  ·  净收益 {net}", 98, SUB, 12),
+                (name, 21, palette.INK, 17),
+                (f"{cost} 果果 / 包", 48, palette.GREEN, 15),
+                (f"{minutes} 分钟  ·  产量 {count} 个", 74, palette.SUB, 12),
+                (f"售价 {price}  ·  净收益 {net}", 98, palette.SUB, 12),
             ):
                 self.create_text(
                     x + 108,

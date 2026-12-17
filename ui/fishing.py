@@ -16,7 +16,7 @@ from ui.fishing_dialogs import PlanDialog, ProtectionDialog, plan_summary
 from ui.fishing_log import FishingLog
 from ui.notices import fit, show_details
 from ui.rod import RodDialog
-from ui.theme import Action, BG, GOLD, GREEN, INK, MINT, PAPER, SUB, label, panel, toggle_switch
+from ui.theme import Action, label, panel, toggle_switch, palette
 
 
 class FishingPanel(FishingLog):
@@ -30,7 +30,7 @@ class FishingPanel(FishingLog):
                                text_color_disabled="#846833", hover_color="#fff1cc", bg_color=self.lake.base)
         self.lake.bind("<Configure>", lambda _: self.position_upgrade(), add="+")
         parent.bind("<Configure>", self.resize)
-        body = tk.Frame(parent, bg=BG)
+        body = tk.Frame(parent, bg=palette.BG)
         body.pack(fill="both", expand=True)
         body.grid_rowconfigure(0, weight=1)
         body.grid_columnconfigure(0, weight=39, uniform="columns")
@@ -52,14 +52,14 @@ class FishingPanel(FishingLog):
         box.grid_columnconfigure((0, 1), weight=1, uniform="inputs")
         for row in (1, 3, 4, 6, 7, 9):
             box.grid_rowconfigure(row, weight=1)
-        title = tk.Frame(box, bg=PAPER)
+        title = tk.Frame(box, bg=palette.PAPER)
         title.grid(row=0, column=0, columnspan=2, sticky="ew")
-        label(title, "钓鱼托管", 19, INK, True).pack(side="left")
-        self.badge = tk.Button(title, bg=PAPER, bd=0, cursor="hand2", font=font(title, 13, True),
-                               activebackground=MINT, command=self.details)
+        label(title, "钓鱼托管", 19, palette.INK, True).pack(side="left")
+        self.badge = tk.Button(title, bg=palette.PAPER, bd=0, cursor="hand2", font=font(title, 13, True),
+                               activebackground=palette.MINT, command=self.details)
         self.badge.pack(side="left", padx=(px(7), 0))
         self.plans_button = self.app.button(title, "定时计划", self.show_plans)
-        self.plans_button.configure(fg_color=MINT, text_color=GREEN, border_width=0)
+        self.plans_button.configure(fg_color=palette.MINT, text_color=palette.GREEN, border_width=0)
         self.plans_button.pack(side="right")
         self.target = ttk.Combobox(box, width=1, font=font(box), state="readonly")
         self.spot = ttk.Combobox(box, width=1, font=font(box), state="readonly")
@@ -78,31 +78,31 @@ class FishingPanel(FishingLog):
         for i, (title, item) in enumerate(fields):
             row, col = (1 if i < 2 else 4), i % 2
             gap = (0, 6) if not col else (6, 0)
-            label(box, title, 13, SUB, True).grid(row=row, column=col, sticky="sw", padx=gap, pady=(3, 4))
+            label(box, title, 13, palette.SUB, True).grid(row=row, column=col, sticky="sw", padx=gap, pady=(3, 4))
             item.grid(row=row+1, column=col, sticky="ew", padx=gap)
-        mint = "#edf8f4"
+        mint = palette.SOFT
         card = tk.Frame(box, bg=mint, padx=px(10), pady=px(6))
         card.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(9, 3))
         card.columnconfigure(1, weight=1)
-        label(card, "鱼饵", 14, GREEN, True, bg=mint).grid(row=0, column=0, padx=(0, 10))
+        label(card, "鱼饵", 14, palette.GREEN, True, bg=mint).grid(row=0, column=0, padx=(0, 10))
         self.bait = ttk.Combobox(card, width=1, font=font(card), state="readonly")
         self.bait.grid(row=0, column=1, sticky="ew")
         self.bait.bind("<<ComboboxSelected>>", self.change_bait)
         self.fields.append(self.bait)
-        self.match = label(card, size=13, color=SUB, bg=mint, width=1)
+        self.match = label(card, size=13, color=palette.SUB, bg=mint, width=1)
         self.match.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 0))
-        sales = tk.Frame(box, bg=PAPER)
+        sales = tk.Frame(box, bg=palette.PAPER)
         sales.grid(row=6, column=0, columnspan=2, sticky="ew", pady=6)
         self.sell_button = toggle_switch(sales, self.sell, "自动出售本次渔获")
         self.sell_button.pack(side="left")
-        self.protection = tk.Button(sales, bg=PAPER, fg=GREEN, activebackground=MINT, font=font(box, 13, True),
+        self.protection = tk.Button(sales, bg=palette.PAPER, fg=palette.GREEN, activebackground=palette.MINT, font=font(box, 13, True),
                                     bd=0, padx=0, cursor="hand2", command=lambda: ProtectionDialog(self))
         self.protection.pack(side="right")
         self.live_plan = tk.Button(box, font=font(box, 13, True), anchor="w", width=1, bd=0, padx=2, pady=0,
-                                   cursor="hand2", bg=PAPER, activebackground=MINT, fg=GREEN, command=self.show_plans)
+                                   cursor="hand2", bg=palette.PAPER, activebackground=palette.MINT, fg=palette.GREEN, command=self.show_plans)
         self.live_plan.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(0, 3))
         self.tip = tk.Button(box, font=font(box, 13), anchor="w", width=1, bd=0, padx=2, pady=0,
-                             cursor="hand2", bg=PAPER, activebackground=PAPER, fg=SUB, command=self.details)
+                             cursor="hand2", bg=palette.PAPER, activebackground=palette.PAPER, fg=palette.SUB, command=self.details)
         self.tip.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(0, 6))
         self.primary = self.app.button(box, "开始托管", self.action, True)
         self.primary.grid(row=9, column=0, sticky="sew", padx=(0, 6))
@@ -134,7 +134,7 @@ class FishingPanel(FishingLog):
         self.limit.set("10")
         self.budget.set("0")
         self.bait.set("自动匹配")
-        self.match.configure(text="选择目标鱼后可自动匹配或手动选饵", fg=SUB)
+        self.match.configure(text="选择目标鱼后可自动匹配或手动选饵", fg=palette.SUB)
         self.tip.configure(text="每天按北京时间结算托管用量")
         self.draw_log()
         self.update_buttons()
@@ -330,7 +330,7 @@ class FishingPanel(FishingLog):
             self.change_spot()
         except CheckinError as exc:
             self.bait.set("暂时无法配饵")
-            self.match.configure(text=str(exc), fg=GOLD)
+            self.match.configure(text=str(exc), fg=palette.GOLD)
         self.update_buttons()
 
     def change_bait(self, event=None):
@@ -347,7 +347,7 @@ class FishingPanel(FishingLog):
                                self.spots[self.spot.current()]["code"], self.bait_code)
         except CheckinError as exc:
             self.choice = None
-            self.match.configure(text=str(exc), fg=GOLD)
+            self.match.configure(text=str(exc), fg=palette.GOLD)
             self.update_buttons()
             return
         self.choice = choice
@@ -360,7 +360,7 @@ class FishingPanel(FishingLog):
             availability = f"Lv. {level} 解锁"
         text = f"{availability}  ·  {hours(area['region'])}  ·  {reason}"
         self.match.configure(text=fit(text, font(self.root, 13), max(px(270), self.match.winfo_width()-5)),
-                             fg=SUB if choice["match"] else GOLD)
+                             fg=palette.SUB if choice["match"] else palette.GOLD)
         self.update_buttons()
 
     def update_buttons(self):
@@ -398,14 +398,14 @@ class FishingPanel(FishingLog):
         self.show_live_plan()
         self.update_sales()
         if active:
-            text, badge, color = "暂停托管", "●  托管中", GREEN
+            text, badge, color = "暂停托管", "●  托管中", palette.GREEN
         elif pending:
-            text, badge, color = "核对上次操作", "●  待核对", GOLD
+            text, badge, color = "核对上次操作", "●  待核对", palette.GOLD
         elif not self.data:
             text = "设置站点" if not self.app.origin else "设置令牌" if not configured else "加载渔场"
-            badge, color = ("连接中" if self.future else "未连接"), SUB
+            badge, color = ("连接中" if self.future else "未连接"), palette.SUB
         else:
-            text, badge, color = "开始托管", ("●  已暂停" if data.get("config") else "●  未启用"), SUB
+            text, badge, color = "开始托管", ("●  已暂停" if data.get("config") else "●  未启用"), palette.SUB
         self.badge.configure(text=badge + "  ›", fg=color)
         self.primary.configure(text=text)
         can_act = not self.app.busy if active else enabled and (pending or available or not self.data)
@@ -423,7 +423,7 @@ class FishingPanel(FishingLog):
             if data.get("status") and (pending or active or "暂停" in data["status"]):
                 message = data["status"]
             self.tip.configure(text=fit(message, font(self.root, 13), max(px(270), self.tip.winfo_width()-10)),
-                               fg=GOLD if pending else SUB)
+                               fg=palette.GOLD if pending else palette.SUB)
 
     def settings(self):
         try:

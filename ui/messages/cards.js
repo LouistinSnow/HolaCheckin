@@ -7,11 +7,10 @@ const cardNames={
 function cardContent(c,m) {
     const k=m.card.kind,d=m.card.data||{}, title=cardNames[k]||'消息卡片';
     if(k==='chat.red-packet') {
-        const received=d.claimedAmount??d.myAmount??d.myClaim;
-        const state=received!=null?`已领取 ${received} 果果`:d.expired?'已过期':d.exhausted?'已领完':'查看红包';
+        const {state,progress}=packetInfo(d);
         const packet=btn([div('packetIcon',icon('packet',30)),div('grow',el('h3','trunc',d.greeting||'送你一份好运气'),span('',state))],
             ()=>openPacket(c,m,d),'packetCard');
-        return div('redCard',packet,div('bar',title,span('',d.mode==='lucky'?'拼手气':'普通红包')));
+        return div('redCard',packet,div('bar',d.mode==='lucky'?'拼手气红包':'普通红包',span('',progress||title)));
     }
     if(k==='group.poll') {
         const box=div('pollCard',div('row green strong',icon('poll',17),title),
@@ -56,16 +55,70 @@ function cardDetail(m) {
     if(Array.isArray(d.board))rows.push(div('board',d.board.slice(0,16).map(v=>span('',txt(v)))));
     modal(cardNames[k]||'消息卡片',[el('p','pre',m.body),...rows]);
 }
-function openPacket(c,m,d) {
-    const received=d.claimedAmount??d.myAmount??d.myClaim;
-    const allowed=received==null&&!d.expired&&!d.exhausted&&(group(c)||!self(m.senderId));
-    const text=[d.greeting||m.body,d.total?`${d.total} 果果  ·  ${d.shares||1} 份`:'',
-        received!=null?`你领到了 ${received} 果果`:d.expired?'已过期':d.exhausted?'已领完':''].filter(Boolean);
-    modal(m.senderName+' 的红包',el('p','pre',text.join('\n')),allowed?'拆红包':null,async()=>{
+function packetInfo(d) {
+    const received=Number(d.myAmount??d.claimedAmount??d.myClaim)||0;
+    const shares=Number(d.shares)||1, left=Number(d.remainingShares);
+    const progress=d.remainingShares!=null && Number.isInteger(left) && left>=0 && left<=shares
+        ? `已领 ${shares-left}/${shares} 份` : '';
+    const expired=d.refunded || d.expired || Date.parse(d.expiresUtc)<=Date.now();
+    const exhausted=d.exhausted || (progress && left===0);
+    const closed=d.refunded?'余款已退回':exhausted?'已领完':expired?'已过期':'';
+    const state=received>0?`已领取 ${received} 果果`:closed||'查看红包';
+    return {received,shares,progress,closed,state};
+}
+async function openPacket(c,m,d,claimed=0) {
+    const waiting=modal(m.senderName+' 的红包',div('muted','正在刷新领取进度…'));
+    let error='';
+    try {
+        const item=await refreshItems(c,m);
+        if(!waiting.isConnected || !same(c))return;
+        if(item?.id!==m.id || item.card?.kind!=='chat.red-packet') {
+            waiting.replaceChildren(div('muted','这条红包消息已不可用。'));
+            return;
+        }
+        d=item.card.data;
+    } catch(err) { error=err.message; }
+    if(!waiting.isConnected || !same(c))return;
+    if(claimed) d={...d,myAmount:claimed};
+    const {received,shares,closed,progress}=packetInfo(d);
+    const allowed=!received && !closed && d.eligible!==false && (group(c)||!self(m.senderId));
+    const detail=div('packetDetail');
+    const summary=div('bar',span('strong',progress||`共 ${shares} 份`),span('gold',`共 ${num(d.total)} 果果`));
+    const refresh=tool('refresh','刷新红包',()=>openPacket(c,m,d));
+    const body=modal(m.senderName+' 的红包',[
+        div('bar',el('h3','pre grow',d.greeting||m.body),refresh),
+        received?div('mineAmount',`你领到了 ${num(received)} 果果`):null,
+        closed?div('muted',closed):null,summary,detail,
+        error?div('muted','进度刷新失败，显示上次记录。'+error):null
+    ],allowed?'拆红包':null,async()=>{
+        requireThat(same(c),'请重新打开会话。');
         const n=await api('claim',{c:c.id,m:m.id});
-        notify(`领取成功，获得 ${num(n)} 果果`);
-        refreshItems(c,m).catch(fail);
+        if(body.isConnected && same(c)) await openPacket(c,m,d,n);
+        else if(same(c)) refreshItems(c,m).catch(fail);
+        return false;
     });
+    if(!group(c)) return;
+    if(session.me && !self(m.senderId) && !received) {
+        detail.append(span('muted','发送人和已领取的群成员可查看每人领取的金额。'));
+        return;
+    }
+    detail.append(span('muted','正在读取领取明细…'));
+    try {
+        const rows=await api('claims',{c:c.id,m:m.id});
+        if(!body.isConnected || !same(c)) return;
+        const total=rows.reduce((sum,r)=>sum+r.amount,0);
+        const count=closed?`${rows.length} 人已领 · 共 ${shares} 份`:
+            `${rows.length} 人已领 · 剩余 ${Math.max(0,shares-rows.length)} 份`;
+        summary.replaceChildren(span('strong',count),
+            span('gold',`已领 ${num(total)} / ${num(d.total)} 果果`));
+        detail.replaceChildren(...rows.map(r=>div('claimRow row',avatar(r,34),
+            span('trunc grow',r.name,r.mine?'（我）':''),
+            r.bestLuck?span('bestLuck','手气最佳'):null,span('strong',`${num(r.amount)} 果果`))));
+        if(!rows.length)detail.append(span('muted','暂时还没有人领取。'));
+    } catch(err) {
+        detail.replaceChildren(span('muted',!session.me && !received?
+            '发送人和已领取的群成员可查看明细。':'明细暂时不可用。'+err.message));
+    }
 }
 async function sendCard(c,kind,data,note) {
     requireThat(same(c)&&canSpeak(c),'请重新打开会话。');

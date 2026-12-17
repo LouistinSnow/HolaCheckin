@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw, ImageTk
 
 from ui.dpi import font, px
 from ui.notices import fit
-from ui.theme import PAPER
+from ui.theme import palette
 
 
 SKINS = Path(__file__).parent / "messages" / "skins"
@@ -53,6 +53,11 @@ def card_art(width, height, key):
         image = Image.new("RGB", (width, height))
         image.paste(left.resize((width - right_width, height), Image.Resampling.BILINEAR))
         image.paste(right.resize((right_width, height), Image.Resampling.LANCZOS), (width - right_width, 0))
+    if palette.dark:
+        ink = palette.INK
+        shade = Image.linear_gradient("L").rotate(90).resize((width, height))
+        shade = shade.point(lambda x: min(233, 50 + (255 - x) * 1.55))
+        image.paste(palette.BG, (0, 0, width, height), shade)
     mask = Image.new("L", (width * 2, height * 2))
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, width * 2 - 1, height * 2 - 1), px(30), fill=255)
     image.putalpha(mask.resize(image.size, Image.Resampling.LANCZOS))
@@ -75,7 +80,7 @@ def avatar_art(size, key):
             portrait = Image.new("RGB", (size, size), "#d9f4e8")
     image = portrait.resize((size * 3, size * 3), Image.Resampling.LANCZOS)
     bounds = (0, 0, image.width - 1, image.height - 1)
-    ImageDraw.Draw(image).ellipse(bounds, outline=PAPER, width=px(5))
+    ImageDraw.Draw(image).ellipse(bounds, outline=palette.PAPER, width=px(5))
     mask = Image.new("L", image.size)
     ImageDraw.Draw(mask).ellipse(bounds, fill=255)
     image.putalpha(mask)
@@ -86,13 +91,16 @@ class AccountCard(tk.Canvas):
     """可缩放的余额卡，金额变化只需更新文字。"""
 
     def __init__(self, parent, balance):
-        super().__init__(parent, bg=PAPER, height=px(162), width=1, highlightthickness=0)
+        super().__init__(parent, bg=palette.PAPER, height=px(162), width=1, highlightthickness=0)
         self.profile = {}
         self.balance = balance
         self.art_key = None
         balance.trace_add("write", self.render)
         self.bind("<Configure>", self.render)
         self.hola_scale = self.render
+
+    def hola_theme(self):
+        self.art_key = None
 
     def render(self, *_):
         width, height = self.winfo_width(), px(162)

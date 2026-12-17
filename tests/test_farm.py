@@ -125,6 +125,16 @@ def example():
     )
 
 
+def breeding_example():
+    data = example()
+    data["snapshot"]["rules"].update(breedingUnlockPrice=100)
+    data["snapshot"]["breedingRoom"] = dict(unlocked=True, job=None)
+    data["seeds"][0]["breeding"] = dict(
+        version="1", fee="5", basisPrice=25, usesHarvestValue=False, successPercent=50, durationSeconds=90,
+    )
+    return data
+
+
 class FarmTests(TestCase):
     def setUp(self):
         """无输入。建立模拟客户端、账号和收成，无返回值。"""
@@ -167,6 +177,74 @@ class FarmTests(TestCase):
             self.assertEqual(trade_quantity(self.data["produce"][0]), 15)
             with self.assertRaises(CheckinError):
                 action_preview(self.data, dict(intent, quantity=16))
+
+    def test_unlock_and_begin_require_available_batch_and_same_quote(self):
+        data = breeding_example()
+        s, seed = data["snapshot"], data["seeds"][0]
+        room = s["breedingRoom"]
+        begin = dict(action="StartBreeding", id=seed["id"])
+        unlock = dict(action="UnlockBreeding")
+        with self.assertRaises(CheckinError):
+            action_preview(data, unlock)
+        room["unlocked"] = False
+        self.assertEqual(action_preview(data, unlock)["guard"]["fee"], 100)
+        with self.assertRaises(CheckinError):
+            action_preview(data, begin)
+        room["unlocked"] = True
+        for change in (dict(tutorial=True), dict(quantity=0), dict(breeding=None),
+                       dict(breeding=dict(seed["breeding"], version=2))):
+            with self.assertRaises(CheckinError):
+                action_preview(dict(data, seeds=[dict(seed, **change)]), begin)
+        preview = action_preview(data, begin)
+        self.assertEqual(preview["fields"], dict(itemId="batch"))
+        self.assertIn("00:01:30", preview["text"])
+        self.farm.snapshot = s
+        self.farm.inventory = Mock(return_value=([dict(seed, breeding=dict(seed["breeding"], fee=6))], {}))
+        self.api.request.reset_mock()
+        result = self.farm.manual_batch([dict(intent=begin, preview=preview, section="breeding")])
+        self.assertTrue(result["failure"])
+        self.api.request.assert_not_called()
+        s["balance"] = 4
+        with self.assertRaises(CheckinError):
+            action_preview(data, begin)
+
+    def test_collect_existing_job_when_store_closed_and_zero_extra_seeds(self):
+        data = breeding_example()
+        s, seed = data["snapshot"], data["seeds"][0]
+        self.farm.snapshot = s
+        s["rules"]["purchasesEnabled"] = False
+        job = dict(id="job-99", crop=seed["crop"], quote=seed["breeding"], readyUtc="2026-12-12T07:45:01Z")
+        s["breedingRoom"]["job"] = job
+        intent = dict(action="CollectBreeding", id=job["id"])
+        with self.assertRaisesRegex(CheckinError, "尚未"):
+            action_preview(data, intent)
+        s["serverUtc"] = job["readyUtc"]
+        with self.assertRaises(CheckinError):
+            action_preview(data, dict(intent, id="batch"))
+        self.api.request.return_value = 200, dict(succeeded=True, quantity=0)
+        result = self.farm.manual_batch([dict(intent=intent, preview=action_preview(data, intent), section="breeding")])
+        self.assertFalse(result["failure"])
+        self.assertEqual(result["receipts"][0]["quantity"], 0)
+        command = json.loads(self.api.request.call_args.kwargs["body"])
+        self.assertEqual(command["itemId"], "job-99")
+        self.assertEqual(command["action"], "CollectBreeding")
+
+    def test_breeding_unknown_outcome_preserves_operation_and_never_auto_retries(self):
+        data = breeding_example()
+        self.farm.snapshot = data["snapshot"]
+        self.farm.inventory = Mock(return_value=(data["seeds"], {}))
+        intent = dict(action="StartBreeding", id="batch")
+        job = dict(section="breeding", intent=intent, preview=action_preview(data, intent))
+        self.api.request.reset_mock()
+        self.api.request.side_effect = [CheckinError("断线"), (200, dict(succeeded=True, alreadyProcessed=True))]
+        self.assertTrue(self.farm.manual_batch([job])["pending"])
+        self.assertFalse(self.farm.reconcile(automatic=True))
+        self.api.request.assert_called_once()
+        self.farm.refresh = Mock()
+        self.assertTrue(self.farm.reconcile())
+        first, second = self.api.request.call_args_list
+        self.assertEqual(first, second)
+        self.assertTrue(json.loads(first.kwargs["body"])["operationId"])
 
     def test_order_needs(self):
         """只统计已接订单，扣除库存和预计净收成。无输入，无返回值。"""

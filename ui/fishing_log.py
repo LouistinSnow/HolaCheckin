@@ -12,7 +12,7 @@ from core.settings import BEIJING
 from ui.dpi import font, on_scale, px
 from ui.fishing_art import fish_icon
 from ui.notices import fit, show_details
-from ui.theme import Action, BG, GREEN, INK, MINT, PAPER, SUB, label, row_hover
+from ui.theme import Action, label, row_hover, palette
 
 
 def countdown(seconds):
@@ -36,7 +36,7 @@ class FishingLog:
     def make_log(self, box):
         box.columnconfigure(0, weight=1)
         box.rowconfigure(2, weight=1)
-        head = tk.Frame(box, bg=PAPER)
+        head = tk.Frame(box, bg=palette.PAPER)
         head.grid(row=0, column=0, sticky="ew")
         self.tabs = {}
         for key, title in (("inventory", "我的鱼篓"), ("spots", "钓点开放"),
@@ -48,15 +48,15 @@ class FishingLog:
         self.reload = self.app.button(head, "刷新", self.refresh)
         self.reload.pack(side="right")
 
-        tools = tk.Frame(box, bg=PAPER)
+        tools = tk.Frame(box, bg=palette.PAPER)
         tools.grid(row=1, column=0, sticky="ew", pady=px(9))
-        self.summary = label(tools, size=13, color=SUB, width=1)
+        self.summary = label(tools, size=13, color=palette.SUB, width=1)
         self.inventory_filter = self.filter_box(tools, 11)
-        self.filters = tk.Frame(tools, bg=PAPER)
+        self.filters = tk.Frame(tools, bg=palette.PAPER)
         self.filters.columnconfigure((0, 1, 2, 3), weight=1, uniform="filter")
         self.search = tk.StringVar(box)
         self.search_entry = ttk.Entry(self.filters, textvariable=self.search, font=font(box, 13), width=1)
-        self.placeholder = label(self.search_entry, "搜索鱼名", 13, SUB)
+        self.placeholder = label(self.search_entry, "搜索鱼名", 13, palette.SUB)
         self.placeholder.bind("<Button-1>", lambda _: self.search_entry.focus_set())
         self.search_entry.bind("<FocusIn>", lambda _: self.placeholder.place_forget())
         self.search_entry.bind("<FocusOut>", self.search_prompt)
@@ -70,15 +70,15 @@ class FishingLog:
         for index, control in enumerate((self.search_entry, self.place_filter, self.rarity_filter, self.found_filter)):
             control.grid(row=0, column=index, sticky="ew", padx=(px(6) if index else 0, 0))
 
-        table = tk.Frame(box, bg=PAPER)
+        table = tk.Frame(box, bg=palette.PAPER)
         table.grid(row=2, column=0, sticky="nsew")
         self.lock_buttons = {}
         self.tree = ttk.Treeview(table, columns=("info", "value", "state", "lock"), height=1, style="Fish.Treeview",
                                  selectmode="browse")
-        self.tree.tag_configure("kept", foreground=GREEN)
-        self.tree.tag_configure("dim", foreground=SUB)
-        self.tree.tag_configure("stripe", background="#f7faf9")
-        self.tree.tag_configure("marked", background=MINT, foreground=GREEN)
+        self.tree.tag_configure("kept", foreground=palette.GREEN)
+        self.tree.tag_configure("dim", foreground=palette.SUB)
+        self.tree.tag_configure("stripe", background=palette.STRIPE)
+        self.tree.tag_configure("marked", background=palette.MINT, foreground=palette.GREEN)
         row_hover(self.tree)
         scroll = ttk.Scrollbar(table, command=self.tree.yview)
 
@@ -95,17 +95,17 @@ class FishingLog:
         self.tree.bind("<Return>", self.row_info)
         self.tree.bind("<Button-1>", self.click_catch)
         self.tree.bind("<space>", self.click_catch)
-        self.empty = label(self.tree, "鱼篓还空着", 14, SUB)
+        self.empty = label(self.tree, "鱼篓还空着", 14, palette.SUB)
         self.empty.configure(anchor="center")
 
-        footer = tk.Frame(box, bg=PAPER)
+        footer = tk.Frame(box, bg=palette.PAPER)
         footer.grid(row=3, column=0, sticky="ew", pady=(px(9), 0))
-        self.page_label = label(footer, size=13, color=SUB)
+        self.page_label = label(footer, size=13, color=palette.SUB)
         self.next = self.app.button(footer, "下页", lambda: self.refresh(page=self.page + 1))
         self.prev = self.app.button(footer, "上页", lambda: self.refresh(page=self.page - 1))
         self.all_button = self.app.button(footer, "全选本页", self.toggle_all)
         self.sale_button = self.app.button(footer, "出售所选", self.sell_selected, True)
-        self.hint = label(footer, size=13, color=SUB, width=1)
+        self.hint = label(footer, size=13, color=palette.SUB, width=1)
         self.spot_button = self.app.button(footer, "添加计划", self.plan_at_spot)
         self.progress = ttk.Progressbar(footer, mode="determinate", style="Guide.Horizontal.TProgressbar")
         self.checked_fish = set()
@@ -116,8 +116,8 @@ class FishingLog:
         def scale():
             style = ttk.Style(box)
             style.configure("Fish.Treeview", rowheight=px(51), indent=0)
-            style.configure("Guide.Horizontal.TProgressbar", background=GREEN, troughcolor=BG,
-                            borderwidth=0, thickness=px(7), lightcolor=GREEN, darkcolor=GREEN)
+            style.configure("Guide.Horizontal.TProgressbar", background=palette.GREEN, troughcolor=palette.BG,
+                            borderwidth=0, thickness=px(7), lightcolor=palette.GREEN, darkcolor=palette.GREEN)
             self.progress.configure(length=px(104))
             if getattr(self, "data", None):
                 self.draw_log()
@@ -207,7 +207,7 @@ class FishingLog:
             button.destroy()
         self.lock_buttons.clear()
         for key, button in self.tabs.items():
-            button.configure(fg_color=MINT if key == section else PAPER, text_color=GREEN if key == section else SUB)
+            button.configure(fg_color=palette.MINT if key == section else palette.PAPER, text_color=palette.GREEN if key == section else palette.SUB)
         widths = {"spots": (115, 168, 84, 88), "inventory": (164, 118, 78, 65, 65)}.get(section, (158, 119, 83, 86))
         columns = ("info", "value", "state", "lock")[:len(widths) - 1]
         self.tree.configure(displaycolumns=columns)
@@ -248,9 +248,9 @@ class FishingLog:
                         locked = item["locked"]
                         button = Action(self.tree, "解锁" if locked else "锁定", lambda c=item: self.toggle_lock(c),
                                         primary=locked, width=54)
-                        button.configure(height=29, corner_radius=11, border_width=0, text_color=GREEN,
-                                         fg_color="#c6efdc" if locked else "#ebf2ef",
-                                         hover_color="#abe4cd" if locked else "#d3efe2")
+                        button.configure(height=29, corner_radius=11, border_width=0, text_color=palette.GREEN,
+                                         fg_color=palette.MINT if locked else palette.NEUTRAL,
+                                         hover_color=palette.MINT_HOVER)
                         button.bind("<MouseWheel>", lambda e: self.tree.yview_scroll(-int(e.delta / 120) * 3, "units"))
                         self.lock_buttons[key] = button
                     self.draw_catch(key)
@@ -303,7 +303,7 @@ class FishingLog:
         values = (f"{fish.get('rarity') or '未知'}  ·  {item['weightGrams']} g", f"{item['price']} 果果", state)
         tags = ["marked"] if checked else ["stripe"] if int(key) % 2 else []
         if key in self.lock_buttons:
-            self.lock_buttons[key].configure(bg_color=MINT if checked else "#f7faf9" if tags else PAPER)
+            self.lock_buttons[key].configure(bg_color=palette.MINT if checked else palette.STRIPE if tags else palette.PAPER)
         if not selectable:
             tags.append("dim")
         icon = self.icon(fish, checked if selectable else None)
@@ -476,20 +476,20 @@ class FishingLog:
         fish = item["fish"]
         home = self.data["snapshot"]
         region = next((a["region"] for a in home["regions"] if a["region"]["code"] == fish["region"]), None)
-        win = tk.Toplevel(self.root, bg=PAPER)
+        win = tk.Toplevel(self.root, bg=palette.PAPER)
         win.title("鱼类图鉴")
         win.transient(self.root)
         win.resizable(False, False)
         win.bind("<Escape>", lambda _: win.destroy())
-        body = tk.Frame(win, bg=PAPER, padx=px(20), pady=px(18))
+        body = tk.Frame(win, bg=palette.PAPER, padx=px(20), pady=px(18))
         body.pack(fill="both", expand=True)
-        header = tk.Frame(body, bg=PAPER)
+        header = tk.Frame(body, bg=palette.PAPER)
         header.pack(fill="x")
         win.icon = fish_icon(win, fish, scale=2)
         label(header, image=win.icon).pack(side="left", padx=(0, px(14)))
-        label(header, fish["name"], 21, INK, True).pack(anchor="w", pady=(px(6), px(3)))
-        label(header, f"{fish.get('rarity') or '未知'}   ·   {fish['temperament']}", 14, GREEN).pack(anchor="w")
-        stats = tk.Frame(body, bg=BG, padx=px(12), pady=px(11))
+        label(header, fish["name"], 21, palette.INK, True).pack(anchor="w", pady=(px(6), px(3)))
+        label(header, f"{fish.get('rarity') or '未知'}   ·   {fish['temperament']}", 14, palette.GREEN).pack(anchor="w")
+        stats = tk.Frame(body, bg=palette.BG, padx=px(12), pady=px(11))
         stats.pack(fill="x", pady=px(14))
         for i, (title, value) in enumerate((
             ("基础售价", f"{fish['basePrice']} 果果" if "basePrice" in fish else "—"),
@@ -497,25 +497,25 @@ class FishingLog:
             ("基准体重", f"{fish['weightGrams']} g" if "weightGrams" in fish else "—"),
         )):
             stats.columnconfigure(i, weight=1, minsize=px(115))
-            label(stats, title, 13, SUB, bg=BG).grid(row=0, column=i, sticky="w")
-            label(stats, value, 16, GREEN, True, bg=BG).grid(row=1, column=i, sticky="w")
+            label(stats, title, 13, palette.SUB, bg=palette.BG).grid(row=0, column=i, sticky="w")
+            label(stats, value, 16, palette.GREEN, True, bg=palette.BG).grid(row=1, column=i, sticky="w")
         if region:
             names = "、".join(s["name"] for s in fish_spots(region, fish["code"]))
-            label(body, f"{region['name']}   /   {names}", 15, INK, True, wraplength=px(370),
+            label(body, f"{region['name']}   /   {names}", 15, palette.INK, True, wraplength=px(370),
                   justify="left").pack(anchor="w")
-            label(body, "北京时间    " + hours(region), 13, SUB, wraplength=px(370),
+            label(body, "北京时间    " + hours(region), 13, palette.SUB, wraplength=px(370),
                   justify="left").pack(anchor="w", pady=(px(3), px(12)))
         preferred = [b["name"] for b in home["rules"]["baits"]
                      if b["preference"].strip().casefold() == fish["temperament"].strip().casefold()]
         if preferred:
-            label(body, "性情匹配    " + "、".join(preferred), 13, GREEN, wraplength=px(370),
+            label(body, "性情匹配    " + "、".join(preferred), 13, palette.GREEN, wraplength=px(370),
                   justify="left").pack(anchor="w", pady=(0, px(10)))
         if int(item["count"]):
             label(body, f"累计 {item['count']} 尾    ·    最长 {int(item['maxLengthMm']) / 10:g} cm    ·    "
-                  f"最重 {item['maxWeightGrams']} g", 14, INK, True).pack(anchor="w")
+                  f"最重 {item['maxWeightGrams']} g", 14, palette.INK, True).pack(anchor="w")
             if item.get("firstCaughtUtc"):
-                label(body, "首次发现    " + stamp(item["firstCaughtUtc"]), 13, SUB).pack(anchor="w")
+                label(body, "首次发现    " + stamp(item["firstCaughtUtc"]), 13, palette.SUB).pack(anchor="w")
         else:
-            label(body, "尚未发现", 14, SUB).pack(anchor="w")
+            label(body, "尚未发现", 14, palette.SUB).pack(anchor="w")
         Action(body, "关闭", win.destroy).pack(anchor="e", pady=(px(12), 0))
         return win

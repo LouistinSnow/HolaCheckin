@@ -13,6 +13,7 @@ function api(action, args = {}) {
     });
 }
 port.addEventListener('message', ({data:r}) => {
+    if (r.dark !== undefined) document.documentElement.classList.toggle('dark', r.dark);
     if (r.active !== undefined) {
         session.active = r.active;
         if (r.active && typeof resume === 'function') resume();

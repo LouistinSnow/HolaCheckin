@@ -27,6 +27,7 @@ ROUTES = {
     "react": ("PUT", MSG + "/reaction", bool),
     "vote": ("PUT", MSG + "/vote", bool),
     "claim": ("PUT", MSG + "/red-packet/claim", int),
+    "claims": ("GET", MSG + "/red-packet/claims", list),
     "read": ("PUT", CONV + "/read", bool),
     "mention": ("PUT", CONV + "/mentions/{m}/read", bool),
     "report": ("POST", "messages/{m}/reports", bool),
@@ -90,6 +91,15 @@ def perform(api, op, args):
         result = int(result)
     if type(result) is not expected or result is False or result == "":
         raise CheckinError("站点没有确认本次操作，请刷新核对。")
+    if op == "claims":
+        rows = []
+        for item in result:
+            if (not isinstance(item, dict) or not isinstance(item.get("name"), str)
+                    or not str(item.get("amount")).isdecimal() or not 1 <= int(item["amount"]) <= 20):
+                raise CheckinError("站点返回的红包明细不完整，请刷新重试。")
+            rows.append(dict(name=item["name"], avatarKey=item.get("avatarKey"), amount=int(item["amount"]),
+                             mine=item.get("mine") is True, bestLuck=item.get("bestLuck") is True))
+        return rows
     if op == "me":
         if not result.get("userId") or result.get("isSelf") is False:
             raise CheckinError("无法核对当前用户。")
