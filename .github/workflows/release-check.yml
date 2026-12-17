@@ -2,7 +2,8 @@ name: Check published Windows package
 
 on:
   release:
-    types: [published, released, edited]
+    # A new stable release emits both published and released.
+    types: [published, edited]
 
 permissions:
   contents: read
