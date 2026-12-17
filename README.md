@@ -1,6 +1,12 @@
-# HolaCheckin 1.5.1
+# HolaCheckin 1.5.2
 
 Windows 桌面应用，支持即时和定时签到、历史补签、果果账户、农场管理、渔场钓鱼托管、站内聊天和小游戏排行榜。日期和时间统一使用北京时间（UTC+8）。
+
+## 1.5.2 更新检查
+
+- 优先从 [GitHub Pages](https://louistinsnow.github.io/HolaCheckin/latest.json) 读取正式版清单，在本机验证 Ed25519 签名。清单有效时，检查版本和获取安装包摘要都无需调用 GitHub REST API，也不用配置 GitHub 令牌。
+- 在「设置」→「版本与更新」查看本次使用的更新来源。清单不可用、验签失败或过期时，程序会独立查询 GitHub API。若只能通过发布页确认版本，程序仅提示新版，等取得可信的 SHA-256 后才能在应用内下载。
+- 更新包仍从本仓库的正式 Release 下载，校验大小和 SHA-256 后再暂存。启动失败时保留原有回滚流程。
 
 ## 1.5.1 新功能
 
@@ -41,7 +47,7 @@ Windows 桌面应用，支持即时和定时签到、历史补签、果果账户
 
 程序在咬钩窗口内记录实际提竿时刻，按站点明确的收线回执继续收线或截取已记录的动作。网络异常时保留原请求供核对。钓获结果由站点判定，选定目标鱼不能保证钓中该鱼。
 
-1.3.1 修复了部分 Windows 环境下 GitHub 证书链不完整导致的更新检查失败。查询版本和下载更新包时，在系统信任库的基础上加载随程序提供的 `certifi` 根证书，保留 HTTPS 证书和域名校验。GitHub 更新 API 不可用时会通过正式发布页面核对版本，缺少官方摘要时暂停下载。
+查询版本和下载更新包时，在系统信任库的基础上加载随程序提供的 `certifi` 根证书，保留 HTTPS 证书和域名校验。
 
 详见 [使用说明](HolaCheckin-使用说明.txt)。定时任务需要当前 Windows 用户保持登录、电脑开机并联网。
 
@@ -68,13 +74,21 @@ python -m pip install "PyInstaller==6.22.3"
 ./build.ps1
 ```
 
-脚本先做离线测试，再生成 `dist/HolaCheckin.exe` 和 `dist/HolaCheckin-Windows.zip`，校验 EXE 文件版本与产品版本，运行包含证书加载的离线自检，并打印 ZIP 的 SHA-256。GitHub Actions 可手动构建，推送版本标签也会构建。工作流只上传构建产物。
+脚本先做离线测试，再生成 `dist/HolaCheckin.exe` 和 `dist/HolaCheckin-Windows.zip`，校验 EXE 文件版本与产品版本，运行包含证书加载的离线自检，并打印 ZIP 的 SHA-256。GitHub Actions 可手动构建，推送版本标签也会构建。构建工作流只上传产物。
 
 消息中心的本地页面位于 `ui/messages`。源码首次打开时，`ui/webhost.py` 使用 Windows 自带的 .NET Framework x64 C# 编译器和 pywebview 提供的 WebView2 程序集生成窗口组件。打包时会把编译好的组件与页面一并放入 EXE。可通过 `HolaCheckin.exe --self-test --messages` 离线检查嵌入式页面和通信，退出码 3 表示消息视图未通过检查。
 
 可选的联网自检命令为 `HolaCheckin.exe --self-test --check-updates`。它只查询公开发布信息，不访问账户或安装更新。退出码 0 表示取得带 SHA-256 摘要的正式附件信息，1 表示查询失败，2 表示未获取到可校验的附件。
 
 发布时保持 `core/settings.py` 中的 APP_VERSION 与正式标签 vX.Y.Z 相同，把 ZIP 直接作为同名 Release 附件上传。压缩包根目录仅需 HolaCheckin.exe。更新程序读取正式 Release 的 SHA-256 摘要，缺少校验信息则停止安装。建议启用 GitHub 不可变发布。更新会等待当前窗口操作结束，在原位置替换，启动失败时尝试恢复原版。源码版只提供版本提示。
+
+### 发布签名清单
+
+1. 先在 Release 草稿中上传 `HolaCheckin-Windows.zip`，再公开为最新正式版。发布或编辑正式版时，`Check published Windows package` 会下载附件并比对 GitHub 提供的 SHA-256。该流程不执行附件。
+2. 校验通过后，`Publish signed update manifest` 从默认分支运行，直接读取 GitHub 最新正式版，签名后用客户端公钥回验。Pages 只部署 `latest.json`。清单包含版本、发布说明（最多 5,000 字符）、签发时间、仓库、附件地址、字节数和摘要。
+3. 清单有效期为 7 天，每天定时刷新。若发布事件未触发、定时任务停用或需要立即刷新，在 Actions 中从 `main` 手动运行 `Publish signed update manifest`。可通过 `HolaCheckin.exe --self-test --check-updates` 检查更新可用性，再到更新窗口核对来源。
+
+仓库使用 GitHub Actions 部署 Pages。`github-pages` 环境仅允许 `main` 分支使用，环境密钥 `HOLA_UPDATE_SIGNING_KEY` 保存 Base64 编码的 Ed25519 私钥种子。私钥仅在签名步骤使用，不能放入源码、附件或日志。客户端的公钥位于 `core/update_manifest.py`。更换密钥时同步更新公钥并发布新版，旧客户端验签不通过时仍可走官方 API。
 
 ## 模块
 

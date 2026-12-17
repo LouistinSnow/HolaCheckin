@@ -111,6 +111,8 @@ class UpdatePanel:
         url = GITHUB_URL + "/releases"
         if self.info:
             url += "/tag/" + quote(self.info["tag"], safe="")
+            if self.info.get("source"):
+                label(frame, self.info["source"], 13, palette.SUB).pack(anchor="w", pady=(0, px(5)))
             box = tk.Text(frame, width=54, height=9, wrap="char", font=font(win, 13), relief="flat",
                           bg=palette.BG, padx=px(8), pady=px(8))
             box.insert("1.0", self.info["notes"] or "暂无更新说明")

@@ -102,19 +102,25 @@ function Start-Process {
 
     def test_release_metadata(self):
         """仅允许有 GitHub 摘要的正式发布安装，无摘要时仍保留新版提示。无输入，无返回值。"""
-        asset = dict(self.info["asset"], name=r.ZIP_NAME, state="uploaded")
-        data = dict(tag_name=self.info["tag"], assets=[asset], body="更新说明")
-        self.network.return_value = Asset(json.dumps(data).encode())
-        info = r.release_info()
+        asset = dict(self.info["asset"], name=r.ZIP_NAME, state="uploaded",
+                     browser_download_url=r.download_url(self.info["tag"]))
+        data = dict(tag_name=self.info["tag"], assets=[asset], body="更新说明", draft=False, prerelease=False)
+
+        def query():
+            api = Asset(json.dumps(data).encode())
+            api.geturl = lambda: r.RELEASE_API
+            self.network.side_effect = [URLError(TimeoutError()), api]
+            return r.release_info()
+
+        info = query()
         self.assertEqual(info["asset"], asset)
         self.assertEqual(info["order"], 1)
         self.assertEqual(info["notes"], "更新说明")
+        self.assertIn("GitHub API", info["source"])
         asset.pop("digest")
-        self.network.return_value = Asset(json.dumps(data).encode())
-        self.assertIsNone(r.release_info()["asset"])
+        self.assertIsNone(query()["asset"])
         data["prerelease"] = True
-        self.network.return_value = Asset(json.dumps(data).encode())
-        self.assertIsNone(r.release_info())
+        self.assertIsNone(query())
 
     def test_rate_limit(self):
         """接口限流后可通过正式发布页提示版本，但不安装未能校验的压缩包。无输入，无返回值。"""
@@ -134,6 +140,7 @@ function Start-Process {
         page.__exit__ = Mock(return_value=False)
         page.geturl.return_value = r.GITHUB_URL + "/releases/tag/" + self.info["tag"]
         self.network.side_effect = [
+            URLError(TimeoutError()),
             HTTPError("https://api.github.com", 403, "limit", {"X-RateLimit-Remaining": "0"}, None),
             page,
         ]
@@ -144,8 +151,8 @@ function Start-Process {
         self.assertIsNone(result["asset"])
 
     def test_network_errors(self):
-        """两条更新通道都失败时准确区分域名解析和超时。无输入，无返回值。"""
-        self.network.side_effect = [URLError(r.socket.gaierror()), URLError(TimeoutError())]
+        """三条更新通道都失败时准确区分域名解析和超时。"""
+        self.network.side_effect = [URLError(TimeoutError()), URLError(r.socket.gaierror()), URLError(TimeoutError())]
         with self.assertRaisesRegex(CheckinError, "域名解析.*连接超时"):
             r.release_info()
 
@@ -156,13 +163,13 @@ function Start-Process {
 
         page = Asset()
         page.geturl = lambda: r.GITHUB_URL + "/releases/tag/" + self.info["tag"]
-        self.network.side_effect = [URLError(TimeoutError()), page, self.payload]
+        self.network.side_effect = [URLError(TimeoutError()), URLError(TimeoutError()), page, self.payload]
         with patch.object(ssl, "create_default_context", side_effect=empty_store):
             self.assertIsNone(r.release_info()["asset"])
             folder, _ = r.stage_update(self.info, lambda _: None, self.target)
             self.addCleanup(folder.cleanup)
         calls = self.network.call_args_list
-        self.assertEqual([call.kwargs["timeout"] for call in calls], [10, 12, 25])
+        self.assertEqual([call.kwargs["timeout"] for call in calls], [5, 10, 12, 25])
         for call in calls:
             ctx = call.kwargs["context"]
             self.assertGreater(ctx.cert_store_stats()["x509_ca"], 0)
@@ -181,7 +188,7 @@ function Start-Process {
         self.assertNotIn("private-proxy", text)
         with self.assertRaisesRegex(CheckinError, "更新包下载失败.*证书链不完整"):
             r.stage_update(self.info, lambda _: None, self.target)
-        self.assertEqual(self.network.call_count, 3)
+        self.assertEqual(self.network.call_count, 4)
         self.assertEqual(self.target.read_bytes(), b"old")
         self.assertEqual(list(self.target.parent.iterdir()), [self.target])
 

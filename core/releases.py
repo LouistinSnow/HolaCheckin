@@ -14,7 +14,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 from uuid import uuid4
 import zipfile
@@ -32,8 +32,11 @@ from core.settings import (
     set_option,
 )
 from core.scheduler import ps_literal
+from core.update_manifest import (
+    MANIFEST_URL, MAX_MANIFEST, MAX_NOTES, MAX_ZIP, RELEASE_API, ZIP_NAME,
+    download_url, valid_asset, verify_manifest,
+)
 
-ZIP_NAME = "HolaCheckin-Windows.zip"
 EXE_NAME = "HolaCheckin.exe"
 
 
@@ -129,17 +132,43 @@ def save_options(flags):
 
 
 def release_info():
-    """读取公开发布信息。无输入，输出版本、发布说明、附件字节数及散列值的映射或 None。"""
+    """优先使用验签后的静态清单。失败时独立查询 GitHub，绝不复用清单中的字段。"""
+    request = Request(MANIFEST_URL, headers={"User-Agent": f"HolaCheckin/{APP_VERSION}", "Cache-Control": "no-cache"})
+    try:
+        with _open_github(request, timeout=5) as response:
+            if response.geturl() != MANIFEST_URL:
+                raise ValueError("清单地址异常")
+            data = verify_manifest(response.read(MAX_MANIFEST + 1))
+        return _info(data["tag"], data["notes"], data["asset"], "GitHub Pages · Ed25519 签名已验证")
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        reason = network_reason(exc)
+    try:
+        return _github_release()
+    except CheckinError as exc:
+        if reason in str(exc):
+            raise CheckinError(f"更新清单不可用。{exc}") from None
+        raise CheckinError(f"更新清单不可用，{reason}。{exc}") from None
+
+
+def _info(tag, notes, asset, source):
+    version, local = release_version(tag), release_version(APP_VERSION)
+    return dict(tag=tag, order=(version > local) - (version < local), notes=notes, asset=asset, source=source)
+
+
+def _github_release():
+    """API 只信任正式附件摘要。发布页仅能提供版本提示。"""
     req = Request(
-        f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
+        RELEASE_API,
         headers={"Accept": "application/vnd.github+json", "User-Agent": f"HolaCheckin/{APP_VERSION}"},
     )
     try:
         with _open_github(req, timeout=10) as response:
+            if response.geturl() != RELEASE_API:
+                raise ValueError("发布接口地址异常")
             data = json.loads(response.read(1_000_000))
-        if not isinstance(data, dict) or not data.get("tag_name"):
+        if not isinstance(data, dict) or not isinstance(data.get("tag_name"), str):
             raise ValueError("缺少正式发布标签")
-    except (OSError, ValueError, http.client.HTTPException) as exc:
+    except (OSError, ValueError, RecursionError, http.client.HTTPException) as exc:
         # 接口限流时改用公开发布页。只有取到官方摘要后才能安装。
         api_error = network_reason(exc)
         try:
@@ -153,27 +182,13 @@ def release_info():
         notes = f"已通过 GitHub 发布页确认版本 {result[0]}。GitHub API 请求失败，{api_error}。"
         if result[1] > 0:
             notes += "请稍后重新检查，取得官方 SHA-256 摘要后即可在应用内更新。"
-        return {"tag": result[0], "order": result[1], "notes": notes, "asset": None}
+        return {"tag": result[0], "order": result[1], "notes": notes, "asset": None, "source": "GitHub 发布页 · 仅提示版本"}
     if data.get("prerelease") or data.get("draft"):
         return None
     tag = data["tag_name"]
-    version, local = release_version(tag), release_version(APP_VERSION)
-    asset = next(
-        (
-            a
-            for a in data.get("assets", [])
-            if a["name"] == ZIP_NAME
-            and a["state"] == "uploaded"
-            and re.fullmatch("sha256:[0-9a-f]{64}", a.get("digest") or "")
-        ),
-        None,
-    )
-    return {
-        "tag": tag,
-        "order": (version > local) - (version < local),
-        "notes": (data.get("body") or "")[:5000],
-        "asset": asset,
-    }
+    assets = [a for a in data.get("assets") or [] if valid_asset(a, tag)]
+    asset = assets[0] if len(assets) == 1 else None
+    return _info(tag, (data.get("body") or "")[:MAX_NOTES], asset, "GitHub API · 备用通道")
 
 
 def stage_update(info, notify, target):
@@ -182,14 +197,16 @@ def stage_update(info, notify, target):
     if not asset or release_version(info["tag"]) <= release_version(APP_VERSION):
         raise CheckinError("没有可验证的新版本。")
     size = int(asset["size"])
-    if size > 150 * 1024**2:
+    if size > MAX_ZIP:
         raise CheckinError("更新包超出 150 MB，已停止自动下载。")
+    if size <= 0:
+        raise CheckinError("更新包大小无效。")
     folder = TemporaryDirectory(prefix=".hola-update-", dir=target.parent)
     try:
         path = Path(folder.name)
         archive = path / ZIP_NAME
         digest = sha256()
-        url = f"{GITHUB_URL}/releases/download/{quote(info['tag'],safe='')}/{ZIP_NAME}"
+        url = download_url(info["tag"])
         req = Request(url, headers={"User-Agent": f"HolaCheckin/{APP_VERSION}"})
         with _open_github(req, timeout=25) as response, archive.open("xb") as output:
             final = urlsplit(response.geturl())

@@ -1,0 +1,51 @@
+name: Publish signed update manifest
+
+on:
+  # workflow_run executes on the default branch. Never consume artifacts or code from the tag job.
+  workflow_run:
+    workflows: [Check published Windows package]
+    types: [completed]
+  workflow_dispatch:
+  schedule:
+    - cron: '37 3 * * *'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: update-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'LouistinSnow/HolaCheckin' && github.ref == 'refs/heads/main'
+      && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: https://louistinsnow.github.io/HolaCheckin/latest.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Read the latest stable release directly from GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -m pip install --only-binary=:all: "PyNaCl==1.6.2"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/release.json"
+      - name: Sign and verify latest.json
+        env:
+          HOLA_UPDATE_SIGNING_KEY: ${{ secrets.HOLA_UPDATE_SIGNING_KEY }}
+        run: python -m tools.publish_update "$RUNNER_TEMP/release.json"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: public
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

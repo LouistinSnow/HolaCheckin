@@ -1,0 +1,30 @@
+name: Check published Windows package
+
+on:
+  release:
+    types: [published, released, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'LouistinSnow/HolaCheckin' && !github.event.release.draft && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # No checkout, execution of the attachment, or access to the Pages environment on tag refs.
+      - name: Check the uploaded ZIP against GitHub's release digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > release.json
+          tag=$(jq -er '.tag_name' release.json)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          asset=HolaCheckin-Windows.zip
+          digest=$(jq -er --arg name "$asset" '.assets[] | select(.name == $name and .state == "uploaded") | .digest' release.json)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$asset"
+          printf '%s  %s\n' "${digest#sha256:}" "$asset" | sha256sum --check
