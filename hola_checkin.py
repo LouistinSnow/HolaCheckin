@@ -115,10 +115,14 @@ def main(argv=None):
         except (CheckinError, OSError, ValueError, KeyError, TypeError):
             return 1
         return 0 if info and info["asset"] else 2
-    if not argv or argv in (["--self-test"], ["--self-test", "--messages"]):
+    if not argv or argv in (["--self-test"], ["--self-test", "--messages"], ["--self-test", "--tray"]):
         from ui.dpi import enable_dpi
 
         enable_dpi()
+    if argv == ["--self-test", "--tray"]:
+        from ui.tray import smoke_test
+
+        return smoke_test()
     if not argv:
         from ui.desktop import launch_desktop
 
@@ -155,7 +159,7 @@ def main(argv=None):
                 return 3
         root.destroy()
         assets = [GUIDE_PATH, ICON_PATH, *(HERE / "messages" / name for name in
-                  ("index.html", "style.css", "common.js", "chat.js", "cards.js", "people.js", "extras.js",
+                  ("index.html", "style.css", "common.js", "notifications.js", "chat.js", "cards.js", "people.js", "extras.js",
                    "appearance.js", "skins/artwork.js", "skins/bubbles.css", "skins/cards.css", "skins/portraits.css"))]
         colors, faces, portraits = designs()
         if not colors or not faces or not portraits:

@@ -76,8 +76,7 @@ function directoryPage(selected=null) {
     status.onchange=()=>{directoryStatus=status.value;load(1);};
     const filters=div('filters',find,status);
     const back=btn([icon('back',16),'返回通讯录'],()=>directoryPage(),'link');
-    const sideTitle=el('h1','','通讯录');
-    const head=div('sideHead',div('bar',sideTitle,tool('add','发起聊天',()=>choosePeople())),filters);
+    const head=div('sideHead',sideHeading('通讯录',tool('add','发起聊天',()=>choosePeople())),filters);
     const side=div('list scroll'),foot=div('');
     $('side').replaceChildren(head,side,foot);
     let revision=0;

@@ -1,13 +1,15 @@
 """在隐藏 Tk 窗口内验证所有页面，不接触真实凭据或服务。"""
 
+from concurrent.futures import Future
 from datetime import datetime
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 import tkinter as tk
 
 from ui import desktop as d
 from ui import updates
 from core.checkin import Checkin
+from core.notifications import DEFAULTS as NOTIFICATION_DEFAULTS
 from core.storage import open_db
 from core.settings import BEIJING
 from tests.test_farm import example, breeding_example
@@ -30,6 +32,7 @@ class DesktopTests(TestCase):
         ):
             self.enterContext(patch.object(d, name, return_value=result))
         self.enterContext(patch.object(d.Desktop, "refresh"))
+        self.enterContext(patch("core.notifications.get_option", return_value="{}"))
         self.enterContext(
             patch.object(updates.releases, "options", return_value=(False, False, False, False))
         )
@@ -376,6 +379,155 @@ class DesktopTests(TestCase):
             self.assertIsNone(panel.view)
             self.assertIsNone(panel.me)
             self.assertEqual(panel.unread,0)
+
+    def test_notification_preferences_stay_on_local_bridge(self):
+        panel = self.app.messaging
+        panel.view = Mock()
+        values = dict(NOTIFICATION_DEFAULTS, desktop=True, quiet=True, volume=72)
+        with (patch.object(self.app, "read_async") as read, patch("core.notifications.set_option") as save):
+            panel.dispatch(dict(id="1", action="notificationSettings", args={"values": values}))
+            save.assert_called_once()
+            panel.dispatch(dict(id="2", action="notificationSettings"))
+            panel.view.send.assert_called_with("post", value={"id":"2", "data":values})
+            panel.dispatch(dict(id="3", action="testSound", args={"volume": -10}))
+            self.assertIn("音量", panel.view.send.call_args.kwargs["value"]["error"])
+            read.assert_not_called()
+            panel.dispatch(dict(id="4", action="testSound", args={"volume": 72}))
+            read.assert_called_once()
+            self.assertEqual(read.call_args.kwargs, {"volume":72})
+            with patch("core.notifications.set_option", side_effect=OSError):
+                panel.dispatch(dict(id="5", action="notificationSettings", args={"values":NOTIFICATION_DEFAULTS}))
+            self.assertIn("保存", panel.view.send.call_args.kwargs["value"]["error"])
+            self.assertEqual(panel.alerts.settings, values)
+
+    def test_late_inbox_cannot_replay_alert_and_reset_drops_pending(self):
+        app, panel = self.app, self.app.messaging
+        callbacks = []
+        app.origin = "https://example.invalid"
+        def finish(index, unread):
+            job = Future()
+            job.set_result(dict(unread=unread, unreadNotifications=0,
+                                conversations=[dict(id="a", unread=unread, name="测试")]))
+            callbacks[index](job)
+
+        with (patch.object(app, "read_async", side_effect=lambda _, done, **kw: callbacks.append(done)),
+              patch("ui.messaging.token_for", return_value="token")):
+            panel.tick()
+            self.assertIsNone(panel.view)
+            panel.submit("account","inbox",{},"1")
+            finish(1,2)
+            finish(0,12)
+            self.assertEqual(panel.unread,2)
+            self.assertFalse(panel.alerts.pending)
+            panel.submit("account","inbox",{},"2")
+            finish(2,4)
+            self.assertEqual(panel.alerts.pending["a"].count,2)
+            panel.submit("account","inbox",{},"3")
+            panel.clear()
+            finish(3,10)
+            self.assertIsNone(panel.alerts.timer)
+            self.assertFalse(panel.alerts.pending)
+            self.assertIsNone(panel.badge)
+            self.assertEqual(panel.unread,0)
+
+    def test_background_idle_poll_only_fetches_details_after_count_grows(self):
+        app, panel = self.app, self.app.messaging
+        app.origin = "https://example.invalid"
+        responses = iter([dict(unread=0, conversations=[]), 0, 1,
+                          dict(unread=1, conversations=[dict(id="a", unread=1)])])
+        def reply(_, done, **kwargs):
+            job = Future()
+            job.set_result(next(responses))
+            done(job)
+
+        with (patch.object(app, "read_async", side_effect=reply) as read,
+              patch("ui.messaging.token_for", return_value="token")):
+            for _ in range(3):
+                panel.next_poll = 0
+                panel.tick()
+            self.assertEqual([c.kwargs["op"] for c in read.call_args_list], ["inbox","unread","unread","inbox"])
+            self.assertFalse(panel.polling)
+            self.assertEqual(panel.alerts.pending["a"].count,1)
+            self.assertIsNone(panel.view)
+
+    @skipUnless(d.os.name == "nt", "Windows 托盘")
+    def test_tray_minimize_keeps_polling_and_balloon_restores_target(self):
+        app, panel = self.app, self.app.messaging
+        app.origin = "https://example.invalid"
+        panel.view, panel.ready = Mock(), True
+        panel.alerts.settings.update(desktop=True, sound=False)
+        panel.alerts.update(dict(conversations=[]))
+        responses = iter([1, dict(unread=1, conversations=[dict(id="inbox-1", name="小满", unread=1)])])
+
+        def reply(_, done, **kwargs):
+            job = Future()
+            job.set_result(next(responses))
+            done(job)
+
+        app.minimize_to_tray.set(True)
+        app.save_tray_preference()
+        d.set_option.assert_called_with("MinimizeToTray", "1")
+        with (patch("ui.windows_notifications._notify") as shell,
+              patch("ui.messaging.windows.foreground", return_value=True) as front,
+              patch("ui.messaging.windows.activate") as activate,
+              patch("ui.messaging.token_for", return_value="token"),
+              patch.object(app, "read_async", side_effect=reply)):
+            app.tabs.select(5)
+            self.assertTrue(panel.active)
+            front.return_value = False
+            with patch.object(self.root, "state", return_value="iconic"):
+                app.tray.minimize()
+            self.assertTrue(app.tray.hidden)
+            self.assertFalse(panel.active)
+            panel.tick()
+            self.root.after_cancel(panel.alerts.timer)
+            panel.alerts.deliver()
+            self.assertEqual(panel.unread,1)
+            self.assertIsNone(panel.alerts.popup)
+            self.assertEqual(app.tray.icon.data.title, "小满")
+            self.assertEqual([call.args[0] for call in shell.call_args_list].count(0),1)
+            front.return_value = True
+            app.tray.icon.clicked()
+            activate.assert_called_once_with(self.root)
+            self.assertFalse(app.tray.hidden)
+            self.assertTrue(panel.active)
+            panel.view.send.assert_called_with("post", value={"openMessage":{
+                "chat":"inbox-1", "at":"", "mention":False}})
+            self.assertFalse(app.tray.icon.registered)
+
+    def test_popup_opens_lazy_webview_then_focuses_message_and_pauses_reads_in_background(self):
+        app, panel = self.app, self.app.messaging
+        app.origin = "https://example.invalid"
+        alerts = panel.alerts
+        alerts.settings["sound"] = False
+        alerts.update(dict(conversations=[]))
+        alerts.update(dict(conversations=[dict(id="one", name="小满", preview="新消息", unread=1,
+                                               updatedAt="2026-12-18T11:34:20Z")]))
+        self.root.after_cancel(alerts.timer)
+        with (patch("ui.messaging.windows.foreground", return_value=True) as front,
+              patch("ui.messaging.windows.activate"), patch("ui.messaging.token_for", return_value="fake"),
+              patch("ui.messaging.View") as view, patch.object(panel, "pump")):
+            alerts.deliver()
+            self.assertTrue(alerts.popup.winfo_exists())
+            self.assertIsNotNone(alerts.expiry)
+            alerts.open()
+            self.assertIsNone(alerts.popup)
+            self.assertEqual(app.active_kind(),"messaging")
+            view.assert_called_once()
+            self.assertEqual(panel.destination["chat"], "one")
+            panel.ready = True
+            panel.set_visible(True)
+            view.return_value.send.assert_called_with("post", value={"openMessage":{
+                "chat":"one", "at":"2026-12-18T11:34:20Z", "mention":False}})
+            self.assertIsNone(panel.destination)
+            front.return_value = False
+            panel.sync_activity()
+            self.assertFalse(panel.active)
+            with patch.object(panel,"submit") as submit:
+                panel.dispatch(dict(id="r",action="read"))
+                panel.dispatch(dict(id="m",action="mention"))
+                submit.assert_not_called()
+        self.assertFalse(self.errors)
 
     def test_fishing_manual_sale_select_filter_and_confirm(self):
         app, panel = self.app, self.app.fishing

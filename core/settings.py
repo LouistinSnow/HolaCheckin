@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 SCRIPT = Path(__file__).resolve().parents[1] / "hola_checkin.py"
 APP_NAME = "Hola"
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.5.3"
 GITHUB_REPO = "LouistinSnow/HolaCheckin"
 GITHUB_URL = f"https://github.com/{GITHUB_REPO}"
 FROZEN = getattr(sys, "frozen", False)

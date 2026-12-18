@@ -1,6 +1,6 @@
 'use strict';
 let current=null, term='', draftInput, replyBox, quote=null, opened=0, chatLoading=false;
-let syncing=false, lastRead=0, bottomId='', readTimer, watchTimer, noticeError='', tick=0;
+let syncing=false, syncAgain=false, lastRead=0, bottomId='', readTimer, watchTimer, noticeError='', tick=0;
 const drafts=new Map(), mentionRead=new Set();
 const self = id => Boolean(id && session.me && id===session.me.userId);
 const group = c => +c.kind===1;
@@ -35,7 +35,7 @@ function drawList() {
 function chatsPage() {
     const find=search('搜索会话或消息摘要',v=>{term=v;drawList();});
     find.lastChild.value=term;
-    const head=div('bar',el('h1','','消息中心'),btn(icon('add',21),()=>choosePeople(),'primary add','发起聊天或创建群聊'));
+    const head=sideHeading('消息中心',btn(icon('add',21),()=>choosePeople(),'primary add','发起聊天或创建群聊'));
     const list=div('list scroll'); list.id='chatList';
     $('side').append(div('sideHead',head,find),list);
     drawList();
@@ -85,7 +85,7 @@ function textContent(msg) {
 }
 function messageNode(c,m) {
     if (!m.senderId && !m.card) {
-        const item=div('day pre',m.body); item.dataset.sequence=m.sequence;
+        const item=div('day pre',m.body); item.dataset.sequence=m.sequence; item.dataset.mid=m.id;
         return item;
     }
     const mine=self(m.senderId);
@@ -197,7 +197,7 @@ function composer(c) {
     if(draft?.quote) requestAnimationFrame(()=>{if(same(c))replyTo(draft.quote);});
     return box;
 }
-async function openChat(id,focusId=null) {
+async function openChat(id,focusId=null,destination=null) {
     if (!id) return;
     saveDraft();
     const token=++opened;
@@ -213,6 +213,11 @@ async function openChat(id,focusId=null) {
         const c=await api(focusId?'context':'chat',{c:id,m:focusId,query:focusId?{}:{take:40}});
         if(token!==opened || revision!==session.revision) return;
         requireThat(c?.id===id && Array.isArray(c.messages),'会话数据不完整，请重试。');
+        if(destination) {
+            const match=c.messages.find(m=>sameInstant(m.createdAt,destination.at));
+            focusId=(destination.mention && c.firstUnreadMentionId) || match?.id || c.messages.at(-1)?.id;
+            if(focusId && !c.messages.some(m=>m.id===focusId)) return openChat(id,focusId);
+        }
         current=c;
         lastRead=+(c.members.find(m=>self(m.userId))?.lastReadSequence||0);
         const feed=div('feed scroll'); feed.id='feed';
@@ -307,7 +312,8 @@ async function sendText(c) {
 }
 
 async function syncInbox() {
-    if(syncing || !session.active)return;
+    if(!session.active)return;
+    if(syncing) {syncAgain=true;return;}
     syncing=true;
     try {
         const data=await api('inbox',{query:{take:200}});
@@ -325,7 +331,10 @@ async function syncInbox() {
             if(session.section==='chat') notify(err.message);
             drawList();
         }
-    } finally { syncing=false; }
+    } finally {
+        syncing=false;
+        if(syncAgain) {syncAgain=false;syncInbox();}
+    }
 }
 async function resume() {
     clearTimeout(watchTimer);

@@ -14,7 +14,9 @@ from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 from core import messaging
 from core.settings import CheckinError, identity_key, parse_origin, token_for
+from ui import windows_notifications as windows
 from ui.dpi import px
+from ui.message_alerts import MessageAlerts
 from ui.theme import Action, label, palette
 from ui.webhost import HERE, build_host
 
@@ -113,8 +115,11 @@ class MessagePanel:
         self.view = self.account = self.me = self.badge = self.timer = None
         self.writer = None
         self.writes = set()
-        self.visible = self.ready = False
+        self.visible = self.ready = self.active = False
         self.epoch = self.next_poll = self.unread = 0
+        self.request_no = self.last_inbox = 0
+        self.destination = None
+        self.alerts = MessageAlerts(app, self.navigate)
         self.polling = False
         self.button = app.tabs.buttons[5][0]
         self.holder = tk.Frame(parent, bg=palette.BG)
@@ -141,6 +146,7 @@ class MessagePanel:
         if not force and self.unread == value:
             return
         self.unread = value
+        self.app.tray.count(value)
         if value:
             text = "99+" if value > 99 else str(value)
             w, h = px(20 if value < 10 else 29), px(19)
@@ -160,6 +166,8 @@ class MessagePanel:
 
     def clear(self):
         self.epoch += 1
+        self.alerts.reset()
+        self.destination = None
         if self.view:
             self.view.close()
         if self.timer:
@@ -167,7 +175,7 @@ class MessagePanel:
         if self.writer:
             self.writer.shutdown(wait=False, cancel_futures=True)
         self.view = self.account = self.me = self.timer = self.writer = None
-        self.visible = self.ready = self.polling = False
+        self.visible = self.ready = self.active = self.polling = False
         self.next_poll = 0
         self.count(0)
 
@@ -175,8 +183,29 @@ class MessagePanel:
         self.visible = visible
         if self.view and self.ready:
             self.view.send("show", visible=visible)
-            self.post(active=visible, dark=palette.dark)
+            self.sync_activity(force=True)
         elif visible and not self.view:
+            self.open()
+
+    def sync_activity(self, force=False):
+        # 切到其他程序时 WebView2 仍可能可见。暂停网页的已读上报，改由 Tk 同步收件箱。
+        active = self.visible and windows.foreground(self.app.root)
+        if force or self.active != active:
+            self.active = active
+            self.post(active=active, dark=palette.dark)
+        if active and self.destination:
+            self.post(openMessage=self.destination)
+            self.destination = None
+
+    def navigate(self, destination):
+        if getattr(self.app, "closing", False):
+            return
+        self.destination = destination
+        self.app.tray.restore()
+        self.app.tabs.select(5)
+        if self.ready:
+            self.sync_activity()
+        elif not self.view:
             self.open()
 
     def connect(self):
@@ -208,6 +237,8 @@ class MessagePanel:
 
     def pump(self):
         self.timer = None
+        if self.ready and self.visible:
+            self.sync_activity()
         while self.view:
             try:
                 event = self.view.inbox.get_nowait()
@@ -249,10 +280,27 @@ class MessagePanel:
     def dispatch(self, event):
         key, op, args = event["id"], event["action"], event.get("args", {})
         try:
+            if getattr(self.app, "closing", False):
+                raise CheckinError("当前操作不可用。")
+            if op == "notificationSettings":
+                values = self.alerts.configure(args["values"]) if "values" in args else self.alerts.settings
+                self.post(id=key, data=values)
+                return
+            if op == "testSound":
+                epoch = self.epoch
+
+                def played(ok):
+                    if epoch == self.epoch:
+                        self.post(id=key, data=ok, error=None if ok else "播放失败，请检查音频设备。")
+
+                self.alerts.sound(args.get("volume"), played)
+                return
+            if op in ("read", "mention") and not self.active:
+                raise CheckinError("请在前台阅读消息。")
             if op in messaging.PROFILES or op in ("signin", "signout"):
                 self.profiles(op, args, key)
                 return
-            if op not in messaging.ROUTES or getattr(self.app, "closing", False):
+            if op not in messaging.ROUTES:
                 raise CheckinError("当前操作不可用。")
             self.submit(self.account, op, args, key)
         except (CheckinError, KeyError, ValueError) as exc:
@@ -260,6 +308,8 @@ class MessagePanel:
 
     def submit(self, account, op, args, key):
         epoch = self.epoch
+        self.request_no += 1
+        request_no = self.request_no
 
         def finish(job):
             self.writes.discard(job)
@@ -272,8 +322,17 @@ class MessagePanel:
                 result = job.result()
                 if op == "me":
                     self.me = result
-                if op in ("unread", "inbox"):
+                # 快速切页时网页刷新与后台读取可能交错，旧回执不得回滚角标或重复提醒。
+                if op in ("unread", "inbox") and request_no > self.last_inbox:
+                    self.last_inbox = request_no
                     self.count(result if op == "unread" else result.get("unread", 0))
+                    if op == "inbox":
+                        self.alerts.update(result)
+                        self.next_poll = monotonic() + 15
+                    elif internal and self.unread:
+                        # 轻量查询发现新消息后立即补取来源与摘要，不等下一轮。
+                        self.polling = True
+                        self.submit(account, "inbox", {"query": {"take": 200}}, None)
                 if op in ("shop", "checkout"):
                     self.app.show_balance(result.get("balance"))
                 if op in ("claim", "checkout") or op == "card" and args["body"]["kind"] == "chat.red-packet":
@@ -281,9 +340,9 @@ class MessagePanel:
                 if not internal:
                     self.post(id=key, data=result)
             except Exception as exc:
-                if internal:
+                if internal and request_no > self.last_inbox:
                     self.next_poll = monotonic() + 300
-                else:
+                elif not internal:
                     message = str(exc) if isinstance(exc, CheckinError) else "请求未完成，请刷新后核对。"
                     self.post(id=key, error=message)
 
@@ -297,12 +356,18 @@ class MessagePanel:
             self.parent.after(50, self.app.receive_read, future, finish)
 
     def tick(self):
-        # 非消息页只请求轻量计数。没有 chat 权限时延长间隔，不影响签到或托管。
-        if self.polling or monotonic() < self.next_poll or self.visible and self.ready:
+        self.alerts.resume()
+        # 前台消息页已定期读取相同摘要。后台不依赖最小化时可能被节流的网页计时器。
+        if self.polling or monotonic() < self.next_poll or self.active:
             return
-        self.next_poll = monotonic() + 45
+        self.next_poll = monotonic() + 15
         site = self.app.origin
         token = token_for(site) if site else ""
         if token:
             self.polling = True
-            self.submit(identity_key(site, token), "unread", {}, None)
+            account = identity_key(site, token)
+            # 首次建立基线。有未读时需按会话比较，防止总数不变掩盖新消息。
+            if self.unread or self.alerts.inbox.previous is None:
+                self.submit(account, "inbox", {"query": {"take": 200}}, None)
+            else:
+                self.submit(account, "unread", {}, None)

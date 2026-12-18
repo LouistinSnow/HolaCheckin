@@ -50,6 +50,7 @@ from ui.notices import NoticeBar, show_details
 from ui.farm import FarmPanel
 from ui.fishing import FishingPanel
 from ui.messaging import MessagePanel
+from ui.tray import SystemTray
 from ui.leaderboards import Leaderboards
 from ui.palette import MODES
 from ui.scenery import PageBanner
@@ -202,6 +203,8 @@ class Desktop(WalletPage):
         self.add_fruit_page(wallet)
         self.farm = FarmPanel(self, farm)
         self.fishing = FishingPanel(self, fishing)
+        self.minimize_to_tray = tk.BooleanVar(root, get_option("MinimizeToTray", "1") != "0")
+        self.tray = SystemTray(self)
         self.messaging = MessagePanel(self, messaging)
         self.rankings = Leaderboards(self, rankings)
         self.updater = UpdatePanel(self, banner)
@@ -229,10 +232,19 @@ class Desktop(WalletPage):
         for value, title in MODES.items():
             choices.add_radiobutton(label=title, variable=self.appearance, value=value, command=self.change_theme)
         menu.add_cascade(label="外观", menu=choices)
+        if os.name == "nt":
+            menu.add_checkbutton(label="最小化到托盘", variable=self.minimize_to_tray,
+                                 command=self.save_tray_preference)
         menu.add_separator()
         menu.add_command(label="版本与更新", command=self.updater.details)
         menu.add_command(label="GitHub 仓库", command=partial(webbrowser.open_new_tab, GITHUB_URL))
         menu.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+
+    def save_tray_preference(self):
+        try:
+            set_option("MinimizeToTray", "1" if self.minimize_to_tray.get() else "0")
+        except OSError:
+            self.notice.set("最小化方式已切换，Windows 未能保存偏好。")
 
     def change_theme(self, save=True):
         mode = self.appearance.get()
@@ -705,6 +717,7 @@ class Desktop(WalletPage):
         self.paint_jobs.clear()
         self.closing = True
         self.messaging.clear()
+        self.tray.close()
         self.executor.shutdown(wait=False)
         self.read_executor.shutdown(wait=False, cancel_futures=True)
         # 一并取消控件库的缩放及主题计时器，避免窗口销毁后仍回调旧控件。
@@ -910,10 +923,12 @@ class Desktop(WalletPage):
         self.root.after(1500, self.poll_visible)
         if self.appearance.get() == "system":
             self.change_theme(save=False)
-        if self.busy or getattr(self, "closing", False):
+        if getattr(self, "closing", False):
+            return
+        self.messaging.tick()
+        if self.busy:
             return
         self.update_fruit_buttons()
-        self.messaging.tick()
         if self.active_kind() == "farm" and self.farm.tick():
             return
         if self.active_kind() == "fishing":

@@ -19,6 +19,10 @@ port.addEventListener('message', ({data:r}) => {
         if (r.active && typeof resume === 'function') resume();
         return;
     }
+    if (r.openMessage) {
+        visitNotification(r.openMessage);
+        return;
+    }
     const task = requests.get(r.id);
     if (!task) return;
     requests.delete(r.id);
@@ -30,6 +34,8 @@ const icons = {
     chat:'M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2M7 10h10M7 14h6',
     people:'M2 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a4 4 0 0 1 0 7m1 3a5 5 0 0 1 4 5v1',
     bell:'M18 9a6 6 0 0 0-12 0c0 6-3 6-3 8h18c0-2-3-2-3-8M10 20q2 3 4 0M12 2v1',
+    settings:'M10 2h4l.7 2.7 1.6.9L19 5l2 3.5-2 2v3l2 2-2 3.5-2.7-.6-1.6.9L14 22h-4l-.7-2.7-1.6-.9L5 19l-2-3.5 2-2v-3l-2-2L5 5l2.7.6 1.6-.9ZM15.2 12a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 1 1 6.4 0',
+    audio:'M3 9h4l5-4v14l-5-4H3ZM16 9a5 5 0 0 1 0 6M19 6a9 9 0 0 1 0 12',
     shop:'M8 3 2 6l2 6 3-1v10h10V11l3 1 2-6-6-3Q12 10 8 3Z',
     add:'M5 12h14M12 5v14', search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
     more:'M5 12h.1m6.9 0h.1m6.9 0h.1', off:'M4 4l16 16M9 4a6 6 0 0 1 9 5l1 4m-13-4c0 6-3 6-3 8h12m-5 3q2 3 4 0',

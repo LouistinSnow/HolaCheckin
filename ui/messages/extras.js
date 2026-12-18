@@ -138,7 +138,9 @@ function manageChat(c) {
 }
 
 function noticePage() {
-    const tab=div('sideHead',el('h1','','系统通知')), list=div('scroll list');
+    const tab=div('sideHead',sideHeading('系统通知')), list=div('scroll list');
+    let destination=session.noticeTarget;
+    session.noticeTarget=null;
     $('side').append(tab,list);
     let unread=false,serial=0;
     function filters() {
@@ -155,24 +157,41 @@ function noticePage() {
                 await api('readAll'); await syncInbox();filters();load(1);
             }),'subtle');
             const body=div('scroll grow cards');
+            // 通知摘要没有编号，只有时间唯一匹配时才自动标记，避免误读相邻通知。
+            const matches=destination?data.filter(m=>sameInstant(m.createdAt,destination.at)):[];
+            let selected;
             for(const m of data) {
                 const head=div('bar',span('strong trunc',m.title),el('time','',stamp(m.createdAt,true)));
                 const item=div('profileCard inset',head,el('p','pre intro',m.body),m.badge?span('pill',m.badge.seriesName+' · '+m.badge.tierName):null);
                 const row=div('bar',span('muted',m.sourceApplication||'系统通知'));
-                row.append(m.read?span('muted','已读'):btn('标为已读',async()=>{
-                    await api('readOne',{m:m.id});await syncInbox();filters();load(page);
-                },'subtle'));
+                const mark=m.read?null:btn('标为已读',async()=>{
+                    await api('readOne',{m:m.id});
+                    mark.replaceWith(span('muted','已读'));
+                    await syncInbox();
+                    if(!tab.isConnected || token!==serial)return;
+                    filters();
+                    if(unread)load(page);
+                },'subtle');
+                row.append(mark||span('muted','已读'));
                 item.append(row);body.append(item);
+                if(matches.length===1 && matches[0]===m) selected={item,mark};
             }
             if(!data.length)body.append(empty('没有更多通知','这里会显示站点发送的通知。',null,'bell'));
             if(page>1||data.length===30)body.append(pager(page,data.length===30?Infinity:page,load));
             $('body').replaceChildren(div('head bar',el('h2','',unread?'未读通知':'全部通知'),all),body);
+            destination=null;
+            if(selected) {
+                const {item,mark}=selected;
+                item.classList.add('flash');
+                item.scrollIntoView({block:'center'});
+                if(mark && session.active && !document.hidden) mark.click();
+            }
         } catch(e){if(tab.isConnected)$('body').replaceChildren(empty('无法加载通知',e.message,btn('重试',()=>load(page),'subtle'),'bell'));}
     }
     filters();load(1);
 }
 function shopPage() {
-    const tab=div('sideHead',el('h1','','聊天装扮')), list=div('scroll list');
+    const tab=div('sideHead',sideHeading('聊天装扮')), list=div('scroll list');
     $('side').append(tab,list);
     let state='bubble', shop, rev=0;
     const pools={bubble:'聊天气泡',card:'个人卡面',avatar:'头像',draw:'典藏抽卡',history:'抽卡记录'};
