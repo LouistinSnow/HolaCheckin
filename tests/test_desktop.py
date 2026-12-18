@@ -451,7 +451,26 @@ class DesktopTests(TestCase):
             self.assertIsNone(panel.view)
 
     @skipUnless(d.os.name == "nt", "Windows 托盘")
-    def test_tray_minimize_keeps_polling_and_balloon_restores_target(self):
+    def test_close_button_menu_saves_choice_and_explicit_exit_still_quits(self):
+        app = self.app
+        self.assertEqual(app.close_action.get(), "tray")
+        with (patch.object(tk.Menu, "tk_popup", autospec=True) as popup,
+              patch.object(app, "close") as quit_app):
+            app.settings_menu()
+            menu = popup.call_args.args[0]
+            actions = menu.nametowidget(menu.entrycget("关闭按钮", "menu"))
+            actions.invoke("退出程序")
+            d.set_option.assert_called_with("CloseAction", "exit")
+            self.root.tk.call(self.root.protocol("WM_DELETE_WINDOW"))
+            quit_app.assert_called_once_with()
+            actions.invoke("最小化到托盘")
+            d.set_option.assert_called_with("CloseAction", "tray")
+            quit_app.reset_mock()
+            menu.invoke("退出 Hola")
+            quit_app.assert_called_once_with()
+
+    @skipUnless(d.os.name == "nt", "Windows 托盘")
+    def test_close_to_tray_keeps_polling_and_balloon_restores_target(self):
         app, panel = self.app, self.app.messaging
         app.origin = "https://example.invalid"
         panel.view, panel.ready = Mock(), True
@@ -464,9 +483,7 @@ class DesktopTests(TestCase):
             job.set_result(next(responses))
             done(job)
 
-        app.minimize_to_tray.set(True)
-        app.save_tray_preference()
-        d.set_option.assert_called_with("MinimizeToTray", "1")
+        self.assertEqual(app.close_action.get(), "tray")
         with (patch("ui.windows_notifications._notify") as shell,
               patch("ui.messaging.windows.foreground", return_value=True) as front,
               patch("ui.messaging.windows.activate") as activate,
@@ -475,8 +492,7 @@ class DesktopTests(TestCase):
             app.tabs.select(5)
             self.assertTrue(panel.active)
             front.return_value = False
-            with patch.object(self.root, "state", return_value="iconic"):
-                app.tray.minimize()
+            self.root.tk.call(self.root.protocol("WM_DELETE_WINDOW"))
             self.assertTrue(app.tray.hidden)
             self.assertFalse(panel.active)
             panel.tick()

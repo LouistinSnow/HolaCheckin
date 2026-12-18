@@ -192,17 +192,20 @@ class DeliveryTests(TestCase):
         self.assertEqual(len(data.title), 31)
         self.assertTrue(data.info_flags & 0x10)  # 系统通知静音，应用根据偏好播放提示音。
         self.assertEqual([c.args[0] for c in shell.call_args_list], [0, 4, 1])
-        for uid in (data.uid+1, data.uid):
-            ctypes.windll.user32.SendMessageW(ctypes.c_void_p(data.hwnd), notification.MESSAGE, 0,
-                                              uid << 16 | notification.BALLOON_CLICK)
-            root.update()
+        def post_click(uid):
+            self.assertTrue(ctypes.windll.user32.PostMessageW(ctypes.c_void_p(data.hwnd), notification.MESSAGE,
+                                                             0, uid << 16 | notification.BALLOON_CLICK))
+            root.after(180, root.quit)
+            root.mainloop()
+
+        post_click(data.uid + 1)
+        self.navigate.assert_not_called()
+        post_click(data.uid)
         self.navigate.assert_called_once()
         notification.dismiss()
         self.assertTrue(notification.registered)
         self.assertEqual(data.body, "")
-        ctypes.windll.user32.SendMessageW(ctypes.c_void_p(data.hwnd), notification.MESSAGE, 0,
-                                          data.uid << 16 | notification.BALLOON_CLICK)
-        root.update()
+        post_click(data.uid)
         self.navigate.assert_called_once()
         notification.close()
         self.assertEqual(shell.call_args.args[0], notification.NIM_DELETE)

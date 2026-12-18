@@ -18,29 +18,58 @@ class TrayTests(TestCase):
         self.root = tk.Tk()
         self.root.attributes("-alpha", 0)
         self.addCleanup(self.root.destroy)
-        self.app = SimpleNamespace(root=self.root, minimize_to_tray=tk.BooleanVar(self.root, True),
+        self.app = SimpleNamespace(root=self.root, close_action=tk.StringVar(self.root, "tray"),
                                    messaging=Mock(ready=True), tabs=Mock(), close=Mock(),
                                    notice=tk.StringVar(self.root))
         self.tray = SystemTray(self.app)
+        self.root.protocol("WM_DELETE_WINDOW", self.tray.window_close)
         self.icon = self.tray.icon
         self.addCleanup(self.tray.close)
         self.root.update()
 
-    def minimize(self):
-        self.root.iconify()
-        self.root.update()
+    def click_close(self):
+        self.post(windows.window_handle(self.root).value, 0x0010, 0, 0)  # WM_CLOSE
+
+    def hide_in_tray(self):
+        self.click_close()
         self.assertEqual(self.root.state(), "withdrawn")
         self.assertTrue(self.tray.hidden)
         self.assertTrue(self.icon.registered)
 
     def dispatch(self, event, point=0):
         data = self.icon.data
-        ctypes.windll.user32.SendMessageW(ctypes.c_void_p(data.hwnd), self.icon.MESSAGE, point,
-                                          (data.uid << 16) | event)
-        self.root.update()
+        self.post(data.hwnd, self.icon.MESSAGE, point, (data.uid << 16) | event)
 
-    def test_one_icon_across_minimize_notifications_read_and_restore(self):
-        self.minimize()
+    def post(self, hwnd, message, wp, lp):
+        # SendMessageW 和 update() 无法覆盖 Tk 主循环中异步接收 Shell 事件的崩溃。
+        self.assertTrue(ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), message, wp, lp))
+        self.root.after(180, self.root.quit)
+        self.root.mainloop()
+
+    def test_repeated_async_clicks_restore_and_leave_mainloop_alive(self):
+        for event in (self.icon.SELECT, self.icon.KEY_SELECT, self.icon.SELECT):
+            self.hide_in_tray()
+            self.dispatch(event)
+            self.assertTrue(self.root.winfo_viewable())
+            self.assertEqual(self.root.state(), "normal")
+            self.assertFalse(self.tray.hidden)
+            self.assertFalse(self.icon.registered)
+            self.assertIsNone(self.icon._timer)
+
+    def test_replaced_icon_drops_pending_click(self):
+        self.hide_in_tray()
+        old = self.icon.data
+        ctypes.windll.user32.SendMessageW(ctypes.c_void_p(old.hwnd), self.icon.MESSAGE, 0,
+                                          (old.uid << 16) | self.icon.SELECT)
+        self.tray.restart()
+        self.dispatch(self.icon.BALLOON_SHOW)
+        self.assertTrue(self.tray.hidden)
+        self.assertTrue(self.icon.shown)
+        self.dispatch(self.icon.SELECT)
+        self.assertTrue(self.root.winfo_viewable())
+
+    def test_one_icon_across_close_notifications_read_and_restore(self):
+        self.hide_in_tray()
         self.app.messaging.sync_activity.assert_called_once()
         self.tray.count(17)
         self.assertIn("17", self.icon.data.tip)
@@ -64,37 +93,50 @@ class TrayTests(TestCase):
     def test_right_click_actions_and_zoomed_restore(self):
         self.root.state("zoomed")
         self.root.update()
-        self.minimize()
+        self.hide_in_tray()
         with patch.object(self.icon, "choose", side_effect=lambda x, y, actions: actions[1][1]) as choose:
             self.dispatch(self.icon.CONTEXT_MENU, (81 << 16) | 0xfff0)
             self.assertEqual(choose.call_args.args[:2], (-16, 81))
         self.app.tabs.select.assert_called_once_with(5)
         self.assertEqual(self.root.state(), "zoomed")
-        self.minimize()
+        self.hide_in_tray()
         with patch.object(self.icon, "choose", side_effect=lambda x, y, actions: actions[-1][1]):
             self.dispatch(self.icon.CONTEXT_MENU)
         self.app.close.assert_called_once()
 
-    def test_disabled_or_failed_registration_retains_taskbar_button(self):
-        self.app.minimize_to_tray.set(False)
-        self.root.iconify()
-        self.root.update()
+    def test_minimize_stays_on_taskbar_for_both_close_actions(self):
+        for action in ("tray", "exit"):
+            self.app.close_action.set(action)
+            self.root.iconify()
+            self.root.update()
+            self.send.assert_not_called()
+            self.app.close.assert_not_called()
+            self.assertFalse(self.tray.hidden)
+            self.assertEqual(self.root.state(), "iconic")
+            self.root.deiconify()
+            self.root.update()
+        self.assertEqual(self.app.messaging.sync_activity.call_count, 2)
+
+    def test_exit_action_bypasses_tray(self):
+        self.app.close_action.set("exit")
+        self.click_close()
+        self.app.close.assert_called_once_with()
         self.send.assert_not_called()
-        self.assertEqual(self.root.state(), "iconic")
-        self.app.minimize_to_tray.set(True)
+        self.assertFalse(self.tray.hidden)
+
+    def test_failed_registration_retains_taskbar_button(self):
         self.send.side_effect = ctypes.WinError(5)
-        self.tray.minimize()
+        self.click_close()
         self.assertIn("错误 5", self.app.notice.get())
         self.assertIsNone(self.icon.data)
         self.assertFalse(self.tray.hidden)
         self.assertEqual(self.root.state(), "iconic")
 
     def test_taskbar_recreated_reregisters_or_restores_window(self):
-        self.minimize()
+        self.hide_in_tray()
         old = self.icon.data
         message = ctypes.windll.user32.RegisterWindowMessageW("TaskbarCreated")
-        ctypes.windll.user32.SendMessageW(ctypes.c_void_p(old.hwnd), message, 0, 0)
-        self.root.update()
+        self.post(old.hwnd, message, 0, 0)
         self.assertTrue(self.tray.hidden)
         self.assertTrue(self.icon.registered)
         self.assertNotEqual(self.icon.data.uid, old.uid)
@@ -104,7 +146,7 @@ class TrayTests(TestCase):
         self.assertEqual(self.root.state(), "normal")
 
     def test_lost_icon_retry_does_not_duplicate_notification(self):
-        self.minimize()
+        self.hide_in_tray()
         self.send.reset_mock()
         self.send.side_effect = [ctypes.WinError(2), None, None, None, None]
         self.assertTrue(self.tray.show("Hola", "内容", Mock()))
@@ -119,7 +161,7 @@ class TrayTests(TestCase):
         metrics = {49:20, 50:20, 11:40, 12:40}
         with (patch.object(user, "GetSystemMetrics", side_effect=metrics.__getitem__),
               patch.object(user, "LoadImageW", wraps=user.LoadImageW) as load):
-            self.minimize()
+            self.hide_in_tray()
             self.tray.show("Hola", "125%", Mock())
             metrics.update({11:48, 12:48})
             self.tray.show("Hola", "150%", Mock())
@@ -127,7 +169,7 @@ class TrayTests(TestCase):
             self.assertIsNone(self.icon.data.balloon_icon)
 
     def test_rejected_balloon_size_falls_back_without_removing_tray_icon(self):
-        self.minimize()
+        self.hide_in_tray()
         attempts = []
         def send(op, data):
             attempts.append((op, data.info_flags, bool(data.balloon_icon)))

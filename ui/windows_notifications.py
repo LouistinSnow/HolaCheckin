@@ -1,6 +1,7 @@
 """Windows 原生通知、窗口前后台判断和独立音量的短提示音。"""
 
 from array import array
+from collections import deque
 import ctypes as ct
 from ctypes import wintypes as wt
 from io import BytesIO
@@ -114,6 +115,7 @@ class TrayIcon:
         self.data = self.proc = self.clicked = None
         self.registered = self.shown = False
         self.serial = 0
+        self._timer = None
 
     def register(self, tooltip):
         if self.registered:
@@ -141,8 +143,10 @@ class TrayIcon:
         if not data.icon:
             raise ct.WinError()
 
-        def enqueue(callback):
-            self.root.after_idle(lambda: callback() if self.data is data else None)
+        # Windows 可在 Tcl 正在处理消息时调用此窗口过程。这里连 after_idle 也不能调用，
+        # 否则重入 _tkinter 会丢失线程状态。每次注册独立排队，由 Tk 主循环取走操作。
+        pending = deque()
+        enqueue = pending.append
 
         @ct.WINFUNCTYPE(wt.LPARAM, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM, wt.WPARAM, wt.WPARAM)
         def procedure(hwnd, msg, wp, lp, _subclass, _ref):
@@ -173,6 +177,18 @@ class TrayIcon:
         _notify(self.NIM_ADD, data)
         self.registered = True
         _notify(self.NIM_SETVERSION, data)
+        self._timer = self.root.after(50, self._dispatch, data, pending)
+
+    def _dispatch(self, data, pending):
+        self._timer = None
+        try:
+            while self.data is data and pending:
+                callback = pending.popleft()
+                callback()
+        finally:
+            # 恢复、退出或重建任务栏可能在回调中注销旧图标。
+            if self.data is data:
+                self._timer = self.root.after(50, self._dispatch, data, pending)
 
     def tooltip(self, text):
         self.data.flags = 0x04 | 0x80  # TIP | SHOWTIP
@@ -228,6 +244,9 @@ class TrayIcon:
         if self.data is None:
             return
         data, self.data = self.data, None
+        if self._timer is not None:
+            self.root.after_cancel(self._timer)
+            self._timer = None
         if self.registered:
             try:
                 _notify(self.NIM_DELETE, data)

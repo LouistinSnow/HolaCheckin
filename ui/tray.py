@@ -23,9 +23,9 @@ class SystemTray:
                 self.zoomed = state == "zoomed"
 
     def unmapped(self, event):
-        if event.widget is self.root and not self.hidden:
-            # 等 Windows 完成最小化，区分用户按下最小化按钮和应用自身 withdraw。
-            self.root.after_idle(self.minimize)
+        # 普通最小化由 Windows 保留任务栏按钮，只暂停前台消息的已读上报。
+        if event.widget is self.root and not self.hidden and self.app.messaging.ready:
+            self.root.after_idle(self.app.messaging.sync_activity)
 
     @property
     def tooltip(self):
@@ -51,16 +51,21 @@ class SystemTray:
             self.failed(exc)
             return False
 
-    def minimize(self):
-        if self.hidden or self.root.state() != "iconic" or not self.app.minimize_to_tray.get():
+    def window_close(self):
+        """仅处理主窗口的关闭请求。菜单退出和更新重启直接调用 app.close。"""
+        if self.hidden or getattr(self.app, "closing", False):
+            return
+        if self.app.close_action.get() == "exit":
+            self.app.close()
             return
         # 注册失败时保留任务栏按钮，绝不让用户失去恢复入口。
-        if self.ensure_icon():
-            self.hidden = True
-            self.root.withdraw()
-            panel = self.app.messaging
-            if panel.ready:
-                panel.sync_activity()
+        if not self.ensure_icon():
+            self.root.iconify()
+            return
+        self.hidden = True
+        self.root.withdraw()
+        if self.app.messaging.ready:
+            self.app.messaging.sync_activity()
 
     def restore(self):
         if getattr(self.app, "closing", False):
@@ -135,7 +140,8 @@ class SystemTray:
 
 
 def smoke_test():
-    """仅显式调用时最小化空白测试窗，向系统发送一条无声测试通知，不读取站点与账号。"""
+    """检查托盘恢复和一条无声测试通知，不读取站点与账号。"""
+    import ctypes
     from time import monotonic, sleep
     import tkinter as tk
     from types import SimpleNamespace
@@ -144,15 +150,40 @@ def smoke_test():
     root = tk.Tk()
     root.title("Hola · 托盘自检")
     root.attributes("-alpha", 0)
-    app = SimpleNamespace(root=root, minimize_to_tray=tk.BooleanVar(root, True), notice=tk.StringVar(root),
+    app = SimpleNamespace(root=root, close_action=tk.StringVar(root, "tray"), notice=tk.StringVar(root),
                           messaging=SimpleNamespace(ready=False), tabs=SimpleNamespace(select=lambda _: None))
     tray = SystemTray(app)
     app.close = tray.restore
+    root.protocol("WM_DELETE_WINDOW", tray.window_close)
+
+    def close_to_tray():
+        # WM_CLOSE 经 Tk 的主窗口关闭协议处理，和点击标题栏的关闭按钮一致。
+        if not ctypes.windll.user32.PostMessageW(windows.window_handle(root), 0x0010, 0, 0):
+            return False
+        root.after(500, root.quit)
+        root.mainloop()
+        return tray.hidden and tray.icon.registered and root.state() == "withdrawn"
+
     try:
         root.update()
         root.iconify()
         root.update()
-        if not tray.hidden or not tray.icon.registered or root.state() != "withdrawn":
+        if root.state() != "iconic" or tray.hidden or tray.icon.registered:
+            return 8
+        root.deiconify()
+        root.update()
+        if not close_to_tray():
+            return 4
+        # 像 Shell 一样异步投递点击，必须让主循环从 Windows 消息队列接收。
+        icon, data = tray.icon, tray.icon.data
+        if not ctypes.windll.user32.PostMessageW(ctypes.c_void_p(data.hwnd), icon.MESSAGE, 0,
+                                                (data.uid << 16) | icon.SELECT):
+            return 7
+        root.after(1000, root.quit)
+        root.mainloop()
+        if tray.hidden or icon.registered or root.state() != "normal" or not root.winfo_viewable():
+            return 7
+        if not close_to_tray():
             return 4
         if not tray.show(f"Hola {APP_VERSION} · 桌面通知测试", "已最小化到托盘。此为离线测试，无需操作。", tray.restore):
             return 5

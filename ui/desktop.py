@@ -138,7 +138,6 @@ class Desktop(WalletPage):
         self.mark_text = {k: tk.StringVar(root) for k in self.checked}
         self.wallet_day, self.cultivated_today = None, False
         root.title("Hola")
-        root.protocol("WM_DELETE_WINDOW", self.close)
         mode = get_option("Appearance", "light")
         self.appearance = tk.StringVar(root, mode if mode in MODES else "light")
         setup(root, self.appearance.get())
@@ -203,8 +202,10 @@ class Desktop(WalletPage):
         self.add_fruit_page(wallet)
         self.farm = FarmPanel(self, farm)
         self.fishing = FishingPanel(self, fishing)
-        self.minimize_to_tray = tk.BooleanVar(root, get_option("MinimizeToTray", "1") != "0")
+        action = "exit" if get_option("CloseAction", "tray") == "exit" else "tray"
+        self.close_action = tk.StringVar(root, action)
         self.tray = SystemTray(self)
+        root.protocol("WM_DELETE_WINDOW", self.tray.window_close if os.name == "nt" else self.close)
         self.messaging = MessagePanel(self, messaging)
         self.rankings = Leaderboards(self, rankings)
         self.updater = UpdatePanel(self, banner)
@@ -233,18 +234,24 @@ class Desktop(WalletPage):
             choices.add_radiobutton(label=title, variable=self.appearance, value=value, command=self.change_theme)
         menu.add_cascade(label="外观", menu=choices)
         if os.name == "nt":
-            menu.add_checkbutton(label="最小化到托盘", variable=self.minimize_to_tray,
-                                 command=self.save_tray_preference)
+            actions = tk.Menu(menu, tearoff=False, font=font(self.root))
+            for value, title in (("tray", "最小化到托盘"), ("exit", "退出程序")):
+                actions.add_radiobutton(label=title, variable=self.close_action, value=value,
+                                        command=self.save_close_action)
+            menu.add_cascade(label="关闭按钮", menu=actions)
         menu.add_separator()
         menu.add_command(label="版本与更新", command=self.updater.details)
         menu.add_command(label="GitHub 仓库", command=partial(webbrowser.open_new_tab, GITHUB_URL))
+        if os.name == "nt":
+            menu.add_separator()
+            menu.add_command(label="退出 Hola", command=self.close)
         menu.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
 
-    def save_tray_preference(self):
+    def save_close_action(self):
         try:
-            set_option("MinimizeToTray", "1" if self.minimize_to_tray.get() else "0")
+            set_option("CloseAction", self.close_action.get())
         except OSError:
-            self.notice.set("最小化方式已切换，Windows 未能保存偏好。")
+            self.notice.set("关闭按钮的行为已切换，Windows 未能保存偏好。")
 
     def change_theme(self, save=True):
         mode = self.appearance.get()
