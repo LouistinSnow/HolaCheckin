@@ -13,7 +13,7 @@ import tkinter as tk
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 from core import messaging
-from core.settings import CheckinError, identity_key, parse_origin, token_for
+from core.settings import CheckinError, identity_key, origin_setting, parse_origin, token_for
 from ui import windows_notifications as windows
 from ui.dpi import px
 from ui.message_alerts import MessageAlerts
@@ -115,6 +115,7 @@ class MessagePanel:
         self.view = self.account = self.me = self.badge = self.timer = None
         self.writer = None
         self.writes = set()
+        self.packet_id = None
         self.visible = self.ready = self.active = False
         self.epoch = self.next_poll = self.unread = 0
         self.request_no = self.last_inbox = 0
@@ -135,7 +136,7 @@ class MessagePanel:
 
     @property
     def writing(self):
-        return any(not job.done() for job in self.writes)
+        return self.packet_id is not None or any(not job.done() for job in self.writes)
 
     def fit(self, _event=None):
         if self.view and self.ready:
@@ -165,6 +166,7 @@ class MessagePanel:
         self.app.tabs.fit_features()
 
     def clear(self):
+        self.packet_id = None
         self.epoch += 1
         self.alerts.reset()
         self.destination = None
@@ -254,6 +256,11 @@ class MessagePanel:
                 self.start.pack()
                 self.info.configure(text="消息中心启动失败。请检查 Microsoft Edge WebView2 运行时与程序文件。")
                 return
+            if event.get("event") == "packet" and event.get("id") == self.packet_id:
+                self.packet_id = None
+                if event.get("success"):
+                    self.app.load_startup_wallet()
+                continue
             if event.get("event") == "ready":
                 self.ready = True
                 self.placeholder.place_forget()
@@ -297,6 +304,18 @@ class MessagePanel:
                 return
             if op in ("read", "mention") and not self.active:
                 raise CheckinError("请在前台阅读消息。")
+            packet = op == "claim" or op == "card" and (args.get("body") or {}).get("kind") == "chat.red-packet"
+            if self.packet_id is not None and (packet or op in ("signin", "signout")):
+                raise CheckinError("红包操作正在确认，请稍后再试。")
+            if packet:
+                site = origin_setting()
+                if (not self.active or not self.me or not site.startswith("https://")
+                        or identity_key(site, token_for(site)) != self.account):
+                    raise CheckinError("请在前台用同一账号登录 HTTPS 站点后收发红包。")
+                request = messaging.packet_request(op, args)
+                self.view.send("packet", id=key, origin=site, user=self.me["userId"], **request)
+                self.packet_id = key
+                return
             if op in messaging.PROFILES or op in ("signin", "signout"):
                 self.profiles(op, args, key)
                 return
@@ -335,16 +354,17 @@ class MessagePanel:
                         self.submit(account, "inbox", {"query": {"take": 200}}, None)
                 if op in ("shop", "checkout"):
                     self.app.show_balance(result.get("balance"))
-                if op in ("claim", "checkout") or op == "card" and args["body"]["kind"] == "chat.red-packet":
+                if op == "checkout":
                     self.app.load_startup_wallet()
                 if not internal:
                     self.post(id=key, data=result)
             except Exception as exc:
                 if internal and request_no > self.last_inbox:
-                    self.next_poll = monotonic() + 300
+                    self.next_poll = monotonic() + max(30, getattr(exc, "retry_after", 0))
                 elif not internal:
                     message = str(exc) if isinstance(exc, CheckinError) else "请求未完成，请刷新后核对。"
-                    self.post(id=key, error=message)
+                    self.post(id=key, error=message, code=getattr(exc, "message_code", None),
+                              retryAfter=getattr(exc, "retry_after", 0))
 
         if messaging.ROUTES[op][0] == "GET":
             self.app.read_async(messaging.request, finish, account=account, op=op, args=args)

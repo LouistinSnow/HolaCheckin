@@ -20,7 +20,7 @@ function fixture({sender = 'other', kind = 1, data = {}, claims = []} = {}) {
     });
     const context = vm.createContext({
         el:(tag, cls, ...kids)=>node(cls,...kids), div:node, span:node, tool:()=>null, avatar:()=>null,
-        session:{me:{userId:'me'}}, group:c=>c.kind===1, self:id=>id==='me', same:c=>c===chat,
+        session:{signed:true,me:{userId:'me'}}, group:c=>c.kind===1, self:id=>id==='me', same:c=>c===chat,
         num:String, requireThat:assert.ok,
         modal:(title,content,button,submit)=>{
             if(dialog)dialog.isConnected=false;

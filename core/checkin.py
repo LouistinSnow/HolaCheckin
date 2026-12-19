@@ -17,7 +17,7 @@ from core.settings import (
     origin_setting,
     known_account,
 )
-from core.api import HolaApi
+from core.api import HolaApi, not_submitted, operation_id, same_operation
 from core.scheduler import WindowsScheduler
 from core.timing import (
     NotStarted,
@@ -268,6 +268,8 @@ class Checkin:
         first, last, old = (job_time(row, key) for key in ("window_start", "window_end", "chosen_at"))
         makeup = row["kind"] == "makeup"
         scheduled = row["state"] == "scheduled"
+        if not makeup:
+            time_window(row["day"], first.time().isoformat(), last.time().isoformat(), self.clock())
         if makeup:
             start, end = time_window(
                 row["day"], first.time().isoformat(), last.time().isoformat(), self.clock(), makeup=True
@@ -348,6 +350,9 @@ class Checkin:
         """登记 N 条草稿 rows。origin 为标量基址，返回 N 条启用记录。"""
         if not rows or any(row["state"] != "draft" for row in rows):
             raise CheckinError("请选择尚未过期的正常签到草稿。")
+        for row in rows:
+            time_window(row["day"], job_time(row, "window_start").time().isoformat(),
+                        job_time(row, "window_end").time().isoformat(), self.clock())
         api = self.api_factory(origin)
         account = self.bind(api)
         with self.db:
@@ -475,11 +480,17 @@ class Checkin:
         batch_id = str(uuid4())
         prices = []
         now = self.clock()
+        estimates = {}
+        if len(windows) > 1:
+            for item in api.calendar().get("days", []):
+                cost = item.get("fruitCost")
+                if str(cost).isdecimal():
+                    estimates[item["date"]] = int(cost)
         for day, period, first, last, chosen, original in windows:
             moment = chosen.time().isoformat()
             time_window(day, moment, moment, now, makeup=True)
             try:
-                prices.append(api.quote(day, chosen))
+                prices.append(estimates[day] if day in estimates else api.quote(day, chosen))
             except CheckinError as exc:
                 raise CheckinError(f"{day} {SLOT_NAME[period]}报价失败。{exc}") from None
         try:
@@ -643,7 +654,7 @@ class Checkin:
 
     def submit_makeup_order(self, rows, api, total):
         """向 api 提交一张包含 N 条 rows 的补签单，total 为确认的整数果果总额。无返回值。"""
-        order_id = str(uuid4())
+        order_id = uuid4().hex
         entries = [{"date": day, "time": moment} for day, moment, _ in map(makeup_sort_key, rows)]
         body = json.dumps(
             {"operationId": order_id, "entries": entries, "expectedTotal": total}, separators=(",", ":")
@@ -667,14 +678,14 @@ class Checkin:
         self.publish()
         self.post_makeup_order(order_id, api, body)
 
-    def post_makeup_order(self, order_id, api, body):
+    def post_makeup_order(self, order_id, api, body, retry=False):
         """用 api POST 一次整单 order_id 的原 JSON body，更新回执。无返回值。"""
         try:
             status, data = api.request("POST", MAKEUP_BATCHES, body=body)
         except CheckinError as exc:
             self.note_makeup_order(order_id, None, str(exc))
         else:
-            self.apply_makeup_reply(order_id, api, status, data, lookup=False)
+            self.apply_makeup_reply(order_id, api, status, data, lookup=False, retry=retry)
 
     def note_makeup_order(self, order_id, status, detail, state="pending"):
         """记录整单 order_id 尚未结算条目的状态。status 为 HTTP 状态码或 None。无返回值。"""
@@ -687,7 +698,7 @@ class Checkin:
         if changed:
             self.publish()
 
-    def apply_makeup_reply(self, order_id, api, status, data, lookup):
+    def apply_makeup_reply(self, order_id, api, status, data, lookup, retry=False):
         """处理整单 order_id 的服务端回执。api 用于提取错误。status 为 HTTP 码，data 为响应对象。
 
         lookup 为是否来自查询的布尔值。无返回值。
@@ -695,13 +706,13 @@ class Checkin:
         if (
             status == 200
             and data
-            and data.get("operationId") == order_id
+            and same_operation(data.get("operationId"), order_id)
             and isinstance(data.get("entries"), list)
         ):
             self.apply_makeup_receipt(order_id, api, status, data)
         elif lookup and status == 404:
             self.note_makeup_order(order_id, status, "站点暂未找到补签单。可用「核对原请求」检查原单。")
-        elif not lookup and status in (400, 401, 403, 422):
+        elif not lookup and (status in (400, 401, 403, 422) or (not retry and not_submitted(status, data))):
             self.note_makeup_order(order_id, status, api.reason(status, data), state="failed")
         else:
             detail = "回执缺少逐笔结果，等待核对。" if status == 200 else api.reason(status, data)
@@ -823,8 +834,16 @@ class Checkin:
             ).fetchone()
             if not pending:
                 return
+            body = order["request_body"]
+            payload = json.loads(body)
+            if not same_operation(order_id, payload.get("operationId")):
+                raise CheckinError("补签编号与本机原单不一致，请在 Hola 核对。")
+            canonical = operation_id(order_id)
+            if payload["operationId"] != canonical:
+                payload["operationId"] = canonical
+                body = json.dumps(payload, separators=(",", ":"))
             self.db.execute("UPDATE makeup_orders SET last_post=? WHERE id=?", (now.isoformat(), order_id))
-        self.post_makeup_order(order_id, api, order["request_body"])
+        self.post_makeup_order(order_id, api, body, retry=True)
 
     def mark(self, row, state, detail):
         """按现有版本更新一条 row 的状态与提示。state、detail 为标量字符串，无返回值。"""
@@ -912,7 +931,7 @@ class Checkin:
             state = "pending" if retry else "missed"
             detail, paid, http_status = "签到窗口已结束。", None, None
         else:
-            state, detail, paid, http_status = self.send(api, body, row, price)
+            state, detail, paid, http_status = self.send(api, body, row, price, retry=retry)
         with self.db:
             changed = self.db.execute(
                 """UPDATE plans SET state=?, detail=?, paid_cost=?, http_status=?, attempt_id=NULL
@@ -925,7 +944,7 @@ class Checkin:
             self.clean_replaced(row, state)
         self.publish()
 
-    def send(self, api, body, row, price):
+    def send(self, api, body, row, price, *, retry=False):
         """提交持久化的 JSON body。api 为客户端，row 为计划，price 为整数果果或 None。
 
         返回 (state, detail, paid, http_status)，分别为状态、提示、已扣果果数和 HTTP 状态码。
@@ -935,6 +954,8 @@ class Checkin:
             status, data = api.request("POST", "/api/checkin/requests", body=body)
         except CheckinError as exc:
             return "pending", str(exc), None, None
+        if not retry and not_submitted(status, data):
+            return "failed", api.reason(status, data), None, status
         if (data or {}).get("pending") is True or status in (408, 429) or status >= 500:
             return "pending", api.reason(status, data), None, status
         if status == 200 and data and data.get("succeeded") is True:
@@ -1079,7 +1100,7 @@ class Checkin:
                     day,
                     slot,
                     now.isoformat(),
-                    now.replace(hour=23, minute=59, second=59).isoformat(),
+                    now.replace(hour=22, minute=59, second=59).isoformat(),
                     now.isoformat(),
                     now.isoformat(),
                     *self.identity,

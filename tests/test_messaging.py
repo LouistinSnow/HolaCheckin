@@ -2,14 +2,15 @@
 
 import json
 from pathlib import Path
-from unittest import TestCase, skipUnless
+from unittest import TestCase
+from uuid import UUID
 from unittest.mock import Mock, patch
 
 from core import messaging as m
 from core.api import HolaApi
 from core.settings import CheckinError, identity_key
 
-SPEC = Path(__file__).resolve().parents[1] / "openapi.json"
+CONTRACT = json.loads(Path(__file__).with_name("hola_api_contract.json").read_text(encoding="utf-8"))
 
 
 class MessagingTests(TestCase):
@@ -22,7 +23,7 @@ class MessagingTests(TestCase):
     def test_token_response_formats_and_false_acknowledgement(self):
         for op, response in (("unread", 0), ("unread", "5"), ("search", []), ("notices", []),
                              ("messages", [{"id": "m"}]), ("private", "abc"), ("group", "c"),
-                             ("read", True), ("claim", 7), ("chat", {"id": "c"})):
+                             ("read", True), ("chat", {"id": "c"})):
             self.api.request_json.return_value = (200, response)
             self.assertEqual(m.perform(self.api, op, {"c":"c", "m":"m"}), 5 if response == "5" else response)
         for value in (False, 1, "true", {}, None, {"succeeded": False}):
@@ -53,14 +54,22 @@ class MessagingTests(TestCase):
 
     def test_send_and_replay_have_identical_utf8_payload(self):
         body = {"body": "@林小满 试试这个 🌱", "nonce": "e"*32, "replyToMessageId":"msg1"}
-        self.api.request_json.side_effect = [CheckinError("网络错误"), (200, True)]
+        receipt = dict(operationId="e"*32, conversationId="room", messageId="m", sequence="25")
+        self.api.request_json.side_effect = [CheckinError("网络错误"), (200, receipt)]
         with self.assertRaises(CheckinError):
             m.perform(self.api, "send", {"c":"room", "body":body})
         self.assertTrue(m.perform(self.api, "send", {"c":"room", "body":body}))
         first, retry = self.api.request_json.call_args_list
         self.assertEqual(first, retry)
         self.assertEqual(first.args, ("POST", "/api/messaging/conversations/room/messages"))
-        self.assertEqual(json.loads(first.kwargs["body"]), body)
+        updated = body.copy()
+        updated["operationId"] = updated.pop("nonce")
+        self.assertEqual(json.loads(first.kwargs["body"]), updated)
+        self.api.request_json.side_effect = None
+        for changes in ({"conversationId":"other"}, {"sequence":None}, {"messageId":""}, {"operationId":"f"*32}):
+            self.api.request_json.return_value = 200, dict(receipt, **changes)
+            with self.assertRaises(CheckinError):
+                m.perform(self.api, "send", {"c":"room","body":updated})
 
     def test_profile_account_and_no_cookie_routes_on_token_client(self):
         self.api.request_json.return_value = (200, {"isSelf":True, "userId":"u", "phoneNumber":"example",
@@ -91,32 +100,67 @@ class MessagingTests(TestCase):
         self.api.request_json.return_value = (403, None)
         for op, mod in (("inbox","chat"),("me","profile"),("checkout","shop"),("readAll","notice")):
             with self.assertRaisesRegex(CheckinError,mod):
-                m.perform(self.api, op, {})
+                m.perform(self.api, op, {"body":{"operationId":"e"*32}} if op=="checkout" else {})
         self.api.request_json.return_value = (200, {"operationId":"other"})
         with self.assertRaisesRegex(CheckinError,"回执"):
-            m.perform(self.api, "checkout", {"body":{"operationId":"order1"}})
+            m.perform(self.api, "checkout", {"body":{"operationId":"b"*32}})
 
-    @skipUnless(SPEC.is_file(), "本机没有站点的接口文档")
     def test_site_api_coverage(self):
-        document = json.loads(SPEC.read_text(encoding="utf-8-sig"))
-        spec = document["paths"]
-        endpoints = {}
-        for path, methods in spec.items():
-            if not path.startswith("/api/messaging/") or "/admin/" in path:
-                continue
-            for method, op in methods.items():
-                key = path.replace("{messageId}", "{m}").replace("{id}", "{c}")
-                if key.startswith(("/api/messaging/notifications/", "/api/messaging/messages/")):
-                    key = key.replace("{c}", "{m}")
-                endpoints[method.upper(),key] = op["x-token-module"]
-        actual = {(verb,"/api/messaging/"+path):m.module_for(op)
-                  for op,(verb,path,_) in m.ROUTES.items() if not path.startswith("/")}
-        # 12 月 13 日的本地文档早于群红包明细。新版的合并转发和撤回尚未接入。
-        if document["info"]["version"] == "2026-12-13":
-            endpoints["GET", "/api/messaging/conversations/{c}/messages/{m}/red-packet/claims"] = "chat"
-        for verb, path in (("POST","forward-bundles"), ("GET","recalls"), ("PUT","messages/{m}/recall")):
-            endpoints.pop((verb, "/api/messaging/conversations/{c}/" + path), None)
-        self.assertEqual(actual,endpoints)
+        for op, (verb, path, expected) in m.ROUTES.items():
+            path = path if path.startswith("/") else "/api/messaging/" + path
+            path = path.replace("{c}", "{id}").replace("{m}", "{id}" if op in ("readOne", "report") else "{messageId}")
+            auth, success, _ = CONTRACT["routes"][verb + " " + path]
+            self.assertEqual(auth, m.module_for(op))
+            self.assertEqual(success == "204:-", expected is bool)
+        self.assertNotIn("claim", m.ROUTES)
         for resource in m.PROFILES.values():
-            path = "/api/profiles/"+resource.replace("{u}", "{userId}")
-            self.assertEqual(spec[path]["get"]["security"], [{"cookieAuth": []}])
+            path = ("/api/profiles/" + resource.replace("{u}", "{userId}")).rstrip("/")
+            self.assertEqual(CONTRACT["routes"]["GET " + path][0], "cookie")
+
+    def test_new_response_types(self):
+        for op, result, expected in (("private", {"conversationId":"a"}, "a"),
+                                     ("group", {"conversationId":"c"}, "c"), ("unread", {"unread":"0"}, 0)):
+            self.api.request_json.return_value = 200, result
+            self.assertEqual(m.perform(self.api, op, {}), expected)
+        self.api.request_json.return_value = 204, None
+        args = {"c":"room", "m":"msg", "body":{"operationId":"e"*32}}
+        for op, (_, _, kind) in m.ROUTES.items():
+            if kind is bool:
+                self.assertIs(m.perform(self.api, op, args), True)
+        with self.assertRaises(CheckinError):
+            m.perform(self.api, "send", args)
+
+    def test_checkout_matches_uuid_and_forbids_zero(self):
+        valid = "a"*32
+        self.api.request_json.return_value = 200, {"operationId":str(UUID(valid))}
+        m.perform(self.api, "checkout", {"body":{"kind":"draw", "operationId":str(UUID(valid))}})
+        self.assertEqual(json.loads(self.api.request_json.call_args.kwargs["body"])["operationId"], valid)
+        for value in ("0"*32, "", None, "bad"):
+            with self.assertRaises(CheckinError):
+                m.perform(self.api, "checkout", {"body":{"operationId":value}})
+        self.api.request_json.assert_called_once()
+
+    def test_packet_session_only(self):
+        body = dict(kind="chat.red-packet", operationId="a"*32, data=dict(total=5, shares=1, mode="equal"))
+        args = dict(c="room", m="msg", body=body)
+        for op in ("card", "claim"):
+            with self.assertRaises(CheckinError):
+                m.perform(self.api, op, args)
+        self.api.request_json.assert_not_called()
+        self.assertEqual(m.packet_request("card", args)["body"], body)
+        req = m.packet_request("claim", args)
+        self.assertTrue(req["path"].endswith("/messages/msg/red-packet/claim"))
+        self.assertIsNone(req["body"])
+        for new_body in (dict(body, kind="group.poll"), dict(body, data=dict(total=55, shares=1, mode="equal"))):
+            with self.assertRaises(CheckinError):
+                m.packet_request("card", dict(args, body=new_body))
+
+    def test_inbox_pages_deduplicate_and_refresh_head(self):
+        def page(start, end):
+            return 200, dict(conversations=[dict(id=str(i)) for i in range(start, end)])
+        self.api.request_json.side_effect = [page(0, 200), page(199, 202), page(0, 200)]
+        account = identity_key(self.api.origin, self.api.token)
+        with patch.object(m, "HolaApi", return_value=self.api), patch.object(m, "origin_setting", return_value=self.api.origin):
+            result = m.request(account, "inbox", {"query":{"take":200}})
+        self.assertEqual(len(result["conversations"]), 202)
+        self.assertEqual(self.api.request_json.call_args_list[1].kwargs["query"]["skip"], 200)

@@ -7,6 +7,7 @@ from time import monotonic, time as epoch_now
 import tkinter as tk
 from tkinter import simpledialog, ttk
 
+from core.api import page_info
 from core.farm import farm_enabled, farm_feed_offer, farm_land_offer, farm_time, load_farm_settings, waterable
 from core.manual import action_preview, duration_text, order_shortages, steal_reason, trade_quantity
 from core.settings import BEIJING, FARM_MODES, CheckinError
@@ -134,8 +135,23 @@ class FarmPanel:
         """使用当前页码刷新农场快照。无输入，无返回值。"""
         self.go(self.section, self.page, self.owner)
 
+    def update_summary(self):
+        d = self.data
+        text = self.summary_base
+        if d["active"] and d["nextRun"]:
+            text += "    ·    下次检查 " + datetime.fromtimestamp(d["nextRun"], BEIJING).strftime("%H:%M:%S")
+        self.summary.set(text)
+
+    def update_countdown(self):
+        d = self.data
+        if d and d["active"] and d["nextRun"] and not d["pending"]:
+            left = max(0, int(d["nextRun"] - epoch_now()))
+            timer = f"还有 {left//3600:02d}:{left//60%60:02d}:{left%60:02d}" if left else "等待后台检查"
+            self.tip.set(f"{d.get('nextReason') or '托管检查'}  ·  {timer}    点击托管状态查看详情。")
+
     def tick(self):
         """比较托管记录与界面快照。无输入，输出是否发起更新的无单位标志。"""
+        self.update_countdown()
         if self.data and self.section == "breeding" and (self.s.get("breedingRoom") or {}).get("job"):
             self.breeding_progress()
         if not self.data or monotonic() - self.last_refresh < 30:
@@ -162,9 +178,24 @@ class FarmPanel:
             return False
         account = self.data["account"]
         active = settings["active"] == account
+        state = settings["accounts"].get(account, {})
+        if (active and self.data["active"] and state.get("lastProbe")
+                and state["lastProbe"] == state.get("lastRun") and state["lastProbe"] != self.data.get("lastProbe")):
+            # 只读复查已经取过快照，界面从本机同步，避免再向站点发请求。
+            for key in ("lastProbe", "lastRun", "nextRun", "nextReason", "maturesAt"):
+                self.data[key] = state[key]
+            watch = state.get("cropWatch")
+            for plot in self.s["plots"] if watch else ():
+                if [str(plot["slot"]), plot.get("seasonId") or plot.get("plantedUtc")] == watch["season"]:
+                    plot["matureUtc"] = watch["matureUtc"]
+            self.update_countdown()
+            self.update_summary()
+            if self.section == "plots" and self.grid:
+                self.grid.draw()
+            return False
         if (
             active != self.data["active"]
-            or settings["accounts"].get(account, {}).get("nextRun", 0) != self.data["nextRun"]
+            or state.get("nextRun", 0) != self.data["nextRun"]
         ):
             self.refresh()
             return True
@@ -187,6 +218,12 @@ class FarmPanel:
         for name, key in (("上次检查", "lastRun"), ("下次检查", "nextRun")):
             if d.get(key) and (key == "lastRun" or d["active"]):
                 lines.append(name + datetime.fromtimestamp(d[key], BEIJING).strftime("  %m-%d  %H:%M:%S"))
+        if d["active"] and d.get("maturesAt"):
+            lines.append("预计最早成熟  " + datetime.fromtimestamp(d["maturesAt"], BEIJING).strftime("%m-%d  %H:%M:%S"))
+        if d["active"] and d.get("lastProbe") == d.get("lastRun") and d.get("lastProbe"):
+            lines.append("上次仅复查了成熟时间。下方为最近一次完整托管记录。")
+        if d["active"] and d.get("nextReason"):
+            lines.append("触发原因  " + d["nextReason"])
         if d["active"] and d["nextRun"] and epoch_now() > d["nextRun"] + 90:
             lines.append("后台检查已逾期。可点「立即检查」，并在托管设置中重新保存以更新 Windows 任务。")
         if d["status"]:
@@ -287,12 +324,12 @@ class FarmPanel:
             f"经验 {s['experience']} / {s['nextLevelExperience'] or '满级'}    ·    "
             f"看门狗 Lv. {dog['level']}    ·    守护至 {stamp(dog['until'])}"
         )
-        if d["active"] and d["nextRun"]:
-            summary += "    ·    下次检查 " + datetime.fromtimestamp(d["nextRun"], BEIJING).strftime("%H:%M:%S")
         if d["active"]:
             summary = self.mode_title() + "    ·    " + summary
-        self.summary.set(summary)
+        self.summary_base = summary
+        self.update_summary()
         self.tip.set("上次操作待核对，请核对后继续。" if d["pending"] else "已开启自动托管，暂停全部后可手动操作。" if d["active"] else "")
+        self.update_countdown()
         getattr(self, "show_" + self.section)()
         if d["status"] and self.app.active_kind() == "farm" and self.app.notice.get() in ("", self.last_notice):
             self.last_notice = d["status"]
@@ -348,7 +385,7 @@ class FarmPanel:
             else:
                 toggle.grid_remove()
             note.configure(text="托管期间自动为自家作物浇水。" + (
-                "先满足当前订单，再为下一批三单预留空地，只补种多余地块。" if orders and fill.get() else ""))
+                "先满足当前订单，在种订单地块计入下一批三单的预留。" if orders and fill.get() else ""))
             if visible:
                 caption.configure(text="空地种植作物" if orders else "指定作物")
                 picker.configure(textvariable=spare if orders else crop)
@@ -383,19 +420,19 @@ class FarmPanel:
     def save_config(self, config, parent=None):
         """确认自动购种和出售范围后再启动，暂停时仍保留原配置。"""
         rules = self.s["rules"]
-        text = [FARM_MODES[config["mode"]], "每轮巡查自动为自家生长中的作物浇水。"]
+        text = [FARM_MODES[config["mode"]], "托管会为自家生长中的作物浇水，按成熟时间安排下一次检查。"]
         if config["mode"] == "orders":
             text.append("将逐单接受可完成的委托，按合计缺口种植，库存足够时自动交付。")
             code = config.get("spareCrop")
             if code:
                 name = next((c["name"] for c in rules["crops"] if c["code"] == code), code)
-                text.append(f"为下一批三单预留空地，剩余地块种植{name}。仅出售补种收成中订单不需要的部分。")
+                text.append(f"在种订单地块抵扣下一批三单的预留，剩余空地种植{name}。仅出售补种收成中订单不需要的部分。")
         if config["mode"] != "off":
             text.append("种子不足时将自动购买可购种子。")
         if config["feed"]:
             text.append(f"自动喂狗，每份 {rules['dogFoodPrice']} 果果。")
         if config["steal"]:
-            text.append(f"自动采摘，被拦截扣 {rules['catchFine']} 果果。")
+            text.append(f"邻居作物仍可浇水时提前复查，保护结束后按资格采摘。被拦截扣 {rules['catchFine']} 果果。")
         if not farm_enabled(config):
             self.app.invoke("farm-pause", account=self.data["account"])
         elif self.app.dialog.askyesno("确认自动托管", "\n".join(text), parent=parent or self.root):
@@ -484,8 +521,7 @@ class FarmPanel:
     def pager(self, size):
         """输入 size 为单页条数。生成翻页操作，无返回值。"""
         page = self.data["page"]
-        self.page = int(page["page"])
-        last = max(1, (int(page["total"]) + size - 1) // size)
+        self.page, last, _ = page_info(page, size)
         self.button(
             "下一页",
             partial(self.go, self.section, self.page + 1),

@@ -79,6 +79,7 @@ def cli_parser():
     statement.add_argument("--end", required=True, metavar="YYYY-MM-DD")
     statement.add_argument("--direction", choices=FRUIT_DIRECTIONS.values(), default="all")
     statement.add_argument("--after", metavar="游标")
+    statement.add_argument("--snapshot", metavar="入账上限")
     cultivate = commands.add_parser("cultivate", help="提交当前账号的今日耕种")
     commands.add_parser("farm-status", help="读取果果农场状态和自动设置")
     commands.add_parser("fishing-status", help="只读查询果果渔场和托管状态")

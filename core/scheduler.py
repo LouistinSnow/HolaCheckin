@@ -7,7 +7,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
+from math import ceil
 
 from core.settings import CheckinError, SECOND, FARM_TASK, FISHING_TASK, FROZEN, SCRIPT
 
@@ -50,7 +51,7 @@ class WindowsScheduler:
 
     def run_ps(self, script, items=None):
         """运行标量 PowerShell 命令串 script。items 为可选 N 项任务信息，均无单位。成功时无返回值。"""
-        setup = "$ErrorActionPreference='Stop'\n[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)\n"
+        setup = "$ErrorActionPreference='Stop'\n$ProgressPreference='SilentlyContinue'\n[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)\n"
         command = (
             setup
             + "try {\n"
@@ -155,9 +156,24 @@ if ($tasks.Count) { $tasks | Unregister-ScheduledTask -Confirm:$false }
                 names,
             )
 
-    def register_farm(self):
-        """登记本用户的农场后台任务。每分钟检查一次到期时间，无输入，无返回值。"""
-        self.register_recurring(FARM_TASK, "_farm-run")
+    def register_farm(self, run_at):
+        """到点启动一次。登录时补查错过的任务，未到期只读本机计划。"""
+        at = datetime.fromtimestamp(ceil(run_at), timezone.utc).isoformat(timespec="seconds")
+        self.run_ps(
+            f"""
+{self.task_action(["_farm-run"])}
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+$at = [DateTimeOffset]::Parse({ps_literal(at)})
+$minimum = [DateTimeOffset]::Now.AddSeconds(3)
+if ($at -lt $minimum) {{ $at = $minimum }}
+$once = New-ScheduledTaskTrigger -Once -At $at.LocalDateTime
+$once.StartBoundary = $at.ToString("yyyy-MM-dd'T'HH:mm:sszzz")
+$logon = New-ScheduledTaskTrigger -AtLogOn -User $user
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances Queue -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5)
+Register-ScheduledTask -TaskName {ps_literal(FARM_TASK)} -Trigger @($once, $logon) -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+"""
+        )
 
     def register_fishing(self):
         """渔场有独立的任务名，暂停钓鱼不影响种植。"""

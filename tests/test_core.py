@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 from datetime import datetime, timedelta
 import unittest
+from uuid import UUID
 from unittest.mock import Mock, patch
 
 from core.checkin import Checkin
@@ -212,6 +213,54 @@ class CheckinTests(unittest.TestCase):
             settings.save_token("new-token", other)
             self.assertEqual(settings.token_for(other), "new-token")
 
+    def test_normal_schedule_bounds_on_create_and_legacy_enable(self):
+        for start, end in [("07:00", "07:59"), ("07:59", "08:01"), ("22:00", "23:00")]:
+            with self.assertRaisesRegex(CheckinError, "08:00:00"):
+                self.service.save_normal([self.day], start, end, 5, slot="morning")
+        plan, = self.service.save_normal([self.day], "08:00", "22:59:59", 5, slot="morning")
+        with self.db:
+            self.db.execute("UPDATE plans SET window_start=?", (self.now.replace(hour=7).isoformat(),))
+        with self.assertRaises(CheckinError):
+            self.service.enable(plan["id"], self.site)
+        self.scheduler.register_many.assert_not_called()
+
+    def test_preview_calendar_single_quote_and_confirm_rechecks_every_price(self):
+        service = self.service
+        day = "2026-12-10"
+        self.api.calendar.return_value["days"] = [dict(date=day, fruitCost="3", usedTimes=[])]
+        rows = service.preview_makeup([day], "08:30", "10:00", self.site,
+                                      evening_start="19:00", evening_end="21:00")
+        self.api.quote.assert_not_called()
+        self.api.quote.side_effect = [3, 4]
+        with self.assertRaisesRegex(CheckinError, "报价已变化"):
+            service.confirm_makeup(rows[0]["batch_id"], 7)
+        self.assertEqual(self.api.quote.call_count, 2)
+        self.api.request.assert_not_called()
+
+    def test_legacy_makeup_keeps_original_lookup_and_replays_same_uuid(self):
+        service = self.service
+        rows = service.preview_makeup(["2026-12-10"], "08:30", "10:00", self.site,
+                                      evening_start="19:00", evening_end="21:00")
+        self.api.request.side_effect = CheckinError("超时")
+        pending = service.confirm_makeup(rows[0]["batch_id"], 7)
+        original = json.loads(self.api.request.call_args.kwargs["body"])
+        self.assertRegex(original["operationId"], r"^[a-f0-9]{32}$")
+        legacy = str(UUID(original["operationId"]))
+        with self.db:
+            self.db.execute("UPDATE makeup_orders SET id=?, request_body=?",
+                            (legacy, json.dumps(dict(original, operationId=legacy))))
+            self.db.execute("UPDATE plans SET order_id=?", (legacy,))
+        self.now += timedelta(minutes=1)
+        self.api.request.reset_mock()
+        self.api.reason.return_value = "部署中"
+        self.api.request.side_effect = [(404, None), (503, dict(code="deployment_draining", submitted=False))]
+        result = service.retry(pending[0]["id"])
+        lookup, sent = self.api.request.call_args_list
+        self.assertTrue(lookup.args[1].endswith("/" + legacy))
+        self.assertEqual(json.loads(sent.kwargs["body"]), original)
+        self.assertEqual(result["state"], "pending")
+        self.assertEqual(result["order_id"], legacy)
+
     def test_pending_makeup_other_batch(self):
         """新预览不可阻断历史订单的回执核对。无输入，无返回值。"""
         svc = self.service
@@ -225,7 +274,7 @@ class CheckinTests(unittest.TestCase):
         self.api.request.return_value = (
             200,
             {
-                "operationId": submitted[0]["order_id"],
+                "operationId": str(UUID(submitted[0]["order_id"])),
                 "total": 7,
                 "packingFee": 1,
                 "entries": [

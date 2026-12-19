@@ -35,6 +35,7 @@ class WalletPage:
         self.ledger_pending = None
         self.ledger_page = 0
         self.ledger_cursors = [None]
+        self.ledger_snapshot = None
         self.ledger_next = None
 
         self.profile_future = None
@@ -177,7 +178,8 @@ class WalletPage:
         self.ledger_pending = (filters, page, cursors)
         start, end, direction = filters
         self.invoke(
-            "statement", origin=self.origin, start=start, end=end, direction=direction, after=cursors[page]
+            "statement", origin=self.origin, start=start, end=end, direction=direction, after=cursors[page],
+            snapshot=self.ledger_snapshot if step else None,
         )
 
     def update_fruit_buttons(self, event=None):
@@ -249,6 +251,7 @@ class WalletPage:
         income, expense = int(result["income"]), int(result["expense"])
         self.ledger_query, self.ledger_page, self.ledger_cursors = self.ledger_pending
         self.ledger_next = result.get("nextCursor")
+        self.ledger_snapshot = result.get("snapshot")
         self.ledger_tree.delete(*self.ledger_tree.get_children())
         for values, tag in ledger:
             self.ledger_tree.insert("", "end", values=values, tags=(tag,))
@@ -269,7 +272,7 @@ class WalletPage:
         self.cultivation_text.set("刷新账户可查看今日耕种状态。")
         self.wallet_day = None
         self.cultivated_today = False
-        self.ledger_query, self.ledger_next = None, None
+        self.ledger_query, self.ledger_next, self.ledger_snapshot = None, None, None
         self.ledger_tree.delete(*self.ledger_tree.get_children())
         self.ledger_summary.set("选择日期和收支方向后查询。")
         self.update_fruit_buttons()

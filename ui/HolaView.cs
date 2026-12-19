@@ -24,6 +24,13 @@ sealed class HolaView : Form {
     string origin, expected;
     readonly Dictionary<string, string> pending = new Dictionary<string, string>();
     bool signedIn;
+    string packetId;
+    static readonly string SessionScript = ReadSessionScript();
+
+    static string ReadSessionScript() {
+        using (var reader = new StreamReader(typeof(HolaView).Assembly.GetManifestResourceStream("session.js")))
+            return reader.ReadToEnd();
+    }
 
     [STAThread]
     static void Main(string[] args) {
@@ -137,6 +144,14 @@ sealed class HolaView : Form {
                 case "signout":
                     EndLogin();
                     Post(new { id = cmd["id"], data = true }); break;
+                case "packet":
+                    packetId = (string)cmd["id"];
+                    if (!signedIn || site == null || !SameSite(site.CoreWebView2.Source)
+                            || origin != (string)cmd["origin"] || expected != (string)cmd["user"]) {
+                        Post(new { id = packetId, error = "请先用当前账号登录站点，再确认红包。", login = true });
+                        PacketDone(false);
+                    } else Fetch(packetId, (string)cmd["path"], true, cmd["body"]);
+                    break;
                 case "profiles":
                     if (!signedIn) Post(new {id = cmd["id"], error = "请先登录站点查看通讯录。", login = true});
                     else Fetch((string)cmd["id"], (string)cmd["path"]);
@@ -197,29 +212,25 @@ sealed class HolaView : Form {
     }
 
     // 请求始终在登录控件的同源环境内发出。不导出 Cookie，不向网页登录控件传入个人令牌。
-    void Fetch(string id, string path) {
+    void PacketDone(bool success) {
+        Console.WriteLine(json.Serialize(new { @event = "packet", id = packetId, success }));
+        packetId = null;
+    }
+
+    void Fetch(string id, string path, bool packet = false, object body = null) {
         var key = Guid.NewGuid().ToString("N");
         if (pending.ContainsValue(id)) return;
         pending.Add(key, id);
-        var data = json.Serialize(new {key, origin, path});
-        site.CoreWebView2.ExecuteScriptAsync(
-            @"(async ({key, origin, path}) => {
-                const send = v => chrome.webview.postMessage({key, ...v});
-                const read = async url => {
-                    const r = await fetch(origin + url, {mode:'same-origin', cache:'no-store', redirect:'error'});
-                    if (!r.ok) throw r.status;
-                    return r.json();
-                };
-                try {
-                    const me = await read('/api/profiles/me');
-                    const data = path ? await read(path) : true;
-                    send({user:me.userId, data});
-                } catch (status) {send({status:Number(status)||0});}
-            })(" + data + ")");
+        var data = json.Serialize(new {key, origin, path, expected, packet, body});
+        site.CoreWebView2.ExecuteScriptAsync("(" + SessionScript + ")(" + data + ")");
         var timer = new System.Windows.Forms.Timer { Interval = 20000 };
         timer.Tick += (s,e) => {
             timer.Dispose();
-            if (pending.Remove(key)) SessionError(id, "查询超时，请确认站点登录状态。");
+            if (!pending.Remove(key)) return;
+            if (packet) {
+                Post(new {id, error = "红包结果未确认，请核对消息和流水，勿重复发送。"});
+                PacketDone(false);
+            } else SessionError(id, "查询超时，请确认站点登录状态。");
         };
         timer.Start();
     }
@@ -238,7 +249,20 @@ sealed class HolaView : Form {
         if (res == null || !res.ContainsKey("key") || !(res["key"] is string) ||
             !pending.TryGetValue((string)res["key"], out id)) return;
         pending.Remove((string)res["key"]);
-        if (res.ContainsKey("status")) {
+        if (id == packetId) {
+            bool success = res.ContainsKey("user") && (res["user"] as string) == expected && res.ContainsKey("data");
+            if (success) Post(new {id, data = res["data"]});
+            else {
+                string status = res.ContainsKey("status") ? Convert.ToString(res["status"]) : "";
+                string code = res.ContainsKey("code") ? res["code"] as string : null;
+                bool needLogin = status == "401" || status == "403";
+                string error = needLogin ? "请用与令牌一致的账号重新登录，然后再次确认。"
+                    : status == "400" ? "红包条件已变化，请刷新会话后重新确认。"
+                    : "红包结果未确认，请核对聊天和流水，勿重复发送。";
+                Post(new {id, error, login = needLogin, code});
+            }
+            PacketDone(success);
+        } else if (res.ContainsKey("status")) {
             if (signedIn && Convert.ToString(res["status"]) == "404")
                 Post(new {id, error = "此成员不存在或已离开。"});
             else SessionError(id, "请在本站完成登录后重试。");

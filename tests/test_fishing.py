@@ -159,8 +159,10 @@ class MockSite:
             self.home["session"] = None
         elif action == "Sell":
             assert cmd["id"] in ("catch0", "catch2", "catch3")
+            assert cmd["expectedSale"] == {"quantity": 1, "amount": 168 - 26 * int(cmd["id"][-1])}
         elif action == "UpgradeRod":
             offer = f.rod_offer(self.home)
+            assert cmd["expectedLevel"] == offer["level"] and cmd["version"] == offer["version"]
             self.home["rodLevel"] = offer["target"]
             self.home["balance"] -= offer["price"]
         elif action == "Lock":
@@ -691,9 +693,13 @@ class FishingTests(TestCase):
             self.assertIn(FISHING_TASK, script)
             self.assertNotIn(FARM_TASK, script)
             self.assertNotIn(self.site.token, script)
-            scheduler.register_farm()
+            scheduler.register_farm(1900000000)
             script = ps.call_args.args[0]
             self.assertIn("_farm-run", script)
+            self.assertNotIn("RepetitionInterval", script)
+            self.assertIn("-Once", script)
+            self.assertIn("-AtLogOn", script)
+            self.assertIn("-StartWhenAvailable", script)
             self.assertIn(FARM_TASK, script)
             self.assertNotIn(FISHING_TASK, script)
 

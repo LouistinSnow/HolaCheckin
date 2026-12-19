@@ -6,7 +6,7 @@ from time import perf_counter as monotonic, time
 from uuid import uuid4
 
 from core.angling import hook, line_estimate, next_length, recommend, reel, timestamp, wait_until
-from core.api import HolaApi
+from core.api import HolaApi, not_submitted
 from core.fishing_plans import (
     active_plans, check_delay, current_plan, default_protected, planned_choice, validate_options,
 )
@@ -236,9 +236,9 @@ class Fishing:
         if offer is not None:
             self.state["pending"]["offer"] = offer
         self.save()
-        return self.submit()
+        return self.submit(first=True)
 
-    def submit(self):
+    def submit(self, first=False):
         """先持久化原始 JSON，再写入站点。回执和用量一起落盘，异常时不创建新编号。"""
         self.check_account()
         pending = self.state["pending"]
@@ -251,7 +251,8 @@ class Fishing:
         if action == "Finish" and data and self.adjust_line(command, status, data):
             return None
         if status != 200 or not isinstance((data or {}).get("succeeded"), bool):
-            if status in (400, 413, 415) or (action in ("Begin", "UpgradeRod") and status in (401, 403)):
+            if (status in (400, 413, 415) or (action in ("Begin", "UpgradeRod") and status in (401, 403))
+                    or (first and not_submitted(status, data))):
                 self.state.pop("pending")
                 self.save()
             raise CheckinError(self.api.reason(status, data) if status != 200 else "渔场回执不完整，待核对。")
@@ -410,7 +411,7 @@ class Fishing:
             raise CheckinError("鱼篓或估值已变化，请刷新后重新选择。")
         for index, item in enumerate(selected):
             try:
-                self.post("Sell", manual=True, id=item["id"])
+                self.post("Sell", manual=True, id=item["id"], expectedSale={"quantity": 1, "amount": item["price"]})
             except (CheckinError, OSError) as exc:
                 raise CheckinError(f"已确认售出 {index} 尾，后续出售已停止。{exc}") from exc
         self.save(f"已手动售出 {len(selected)} 尾，合计 {sum(item['price'] for item in selected)} 果果。")
@@ -430,7 +431,7 @@ class Fishing:
                 if protected_catch(self.home, config, catch):
                     message += " · 稀有度保护，已保留"
                 elif sale_offer(catch):
-                    self.post("Sell", id=catch["id"])
+                    self.post("Sell", id=catch["id"], expectedSale={"quantity": 1, "amount": int(catch["price"])})
                     message += " · 已售出"
                 else:
                     message += " · 未自动出售"
@@ -491,7 +492,7 @@ class Fishing:
             raise CheckinError(reason)
         if fresh != offer:
             raise CheckinError("鱼竿、规则或余额已变化，请重新确认升级。")
-        result = self.post("UpgradeRod", manual=True, offer=fresh, version=fresh["version"])
+        result = self.post("UpgradeRod", manual=True, offer=fresh, version=fresh["version"], expectedLevel=fresh["level"])
         self.save(result.get("message") or f"鱼竿已升级为{fresh['newName']}。")
 
     def reconcile(self):

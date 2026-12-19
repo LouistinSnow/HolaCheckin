@@ -1,6 +1,7 @@
 """按站点隔离的 Hola 客户端。每次业务操作内复用已连接的 HTTP 会话。"""
 
 from datetime import date
+from uuid import UUID
 from hashlib import sha256
 import http.client
 import json
@@ -19,6 +20,40 @@ def close_connection():
     if client is not None:
         client.close()
         _connections.client = None
+
+
+def not_submitted(status, data):
+    """只说明这一次部署期间的请求，绝不能覆盖更早的不确定结果。"""
+    return (status == 503 and isinstance(data, dict) and data.get("submitted") is False
+            and data.get("code") in ("deployment_draining", "deployment_maintenance"))
+
+
+def operation_id(value):
+    """允许旧 UUID 的两种写法。其他输入不生成替代编号。"""
+    if isinstance(value, str):
+        try:
+            uid = UUID(value)
+        except ValueError:
+            pass
+        else:
+            if uid.int and value.lower() in (uid.hex, str(uid)):
+                return uid.hex
+    raise CheckinError("操作编号无效，请核对原请求。")
+
+
+def same_operation(left, right):
+    try:
+        return operation_id(left) == operation_id(right)
+    except CheckinError:
+        return False
+
+
+def page_info(data, default_size, default_page=1):
+    """部分接口仍使用旧 total。以服务端校正后的页码、总页数为准。"""
+    count = int(data.get("totalCount", data.get("total", 0)))
+    size = max(1, int(data.get("pageSize") or default_size))
+    pages = max(1, int(data.get("totalPages") or (count + size - 1) // size))
+    return max(1, int(data.get("page") or default_page)), pages, count
 
 
 class HolaApi:
@@ -79,18 +114,34 @@ class HolaApi:
             data = json.loads(raw) if raw else None
         except (ValueError, UnicodeError):
             data = None
+        self.retry_after = 0
+        if response.status >= 400:
+            data = data if isinstance(data, dict) else {}
+            delay = response.getheader("Retry-After")
+            if delay and delay.isdecimal():
+                self.retry_after = int(delay)
+                data["retryAfterSeconds"] = self.retry_after
+            if message_code := response.getheader("X-Hola-Message-Error"):
+                data["messageError"] = message_code
+            if request_id := response.getheader("X-Request-Id"):
+                data.setdefault("requestId", request_id)
         return response.status, data
 
     def reason(self, status, data):
         """提取界面提示。status 为 HTTP 状态码，data 为响应对象，返回标量提示字符串。"""
         if status == 308:
             return "Hola 返回 HTTP 308。请在「设置站点」中核对网页使用的 HTTPS 基址及端口，切站后需重新设置令牌。"
-        detail = (data or {}).get("error") or (data or {}).get("detail") or (data or {}).get("message")
-        if isinstance(detail, str):
-            return detail.replace(self.token, "[令牌]")
-        if status in (401, 403):
-            return f"HTTP {status}。请核对令牌有效期和 {self.module} 权限。"
-        return f"Hola 返回 HTTP {status}。"
+        info = data if isinstance(data, dict) else {}
+        detail = info.get("error") or info.get("detail") or info.get("message")
+        if not isinstance(detail, str):
+            detail = (f"HTTP {status}。请核对令牌有效期和 {self.module} 权限。"
+                      if status in (401, 403) else f"Hola 返回 HTTP {status}。")
+        for key, title in (("code", "错误码"), ("errorField", "字段"), ("requestId", "请求号")):
+            if info.get(key):
+                detail += f"  {title} {info[key]}"
+        if info.get("retryAfterSeconds"):
+            detail += f"  请在 {info['retryAfterSeconds']} 秒后再试。"
+        return detail.replace(self.token, "[令牌]")
 
     def fruit_data(self, method, path, query=None):
         """调用果果接口。method 和 path 为标量字符串，query 为可选查询映射，返回 JSON 对象。"""
@@ -138,7 +189,7 @@ class HolaApi:
             )
         return result
 
-    def statement(self, start, end, direction="all", after=None):
+    def statement(self, start, end, direction="all", after=None, snapshot=None):
         """查询一页账单。start、end 为北京时间日期，direction 为收支方向，after 为游标或 None。
 
         返回流水、下一页游标和日期区间合计。金额单位为果果。
@@ -149,6 +200,8 @@ class HolaApi:
         query = {"start": first.isoformat(), "end": last.isoformat(), "direction": direction}
         if after:
             query["after"] = after
+        if snapshot is not None:
+            query["snapshot"] = str(snapshot)
         data = self.fruit_data("GET", "/api/fruit/statement", query)
         if "items" not in data or "income" not in data or "expense" not in data:
             raise CheckinError("服务端响应缺少账单明细或区间合计。")

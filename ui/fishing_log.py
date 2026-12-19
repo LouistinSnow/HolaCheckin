@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from core.angling import fish_spots, timestamp
+from core.api import page_info
 from core.fishing import can_lock_catch, sale_offer
 from core.fishing_plans import hours, open_state, rarities, spot_options
 from core.settings import BEIJING
@@ -219,9 +220,8 @@ class FishingLog:
         data = self.data["page"] if self.data else {}
         home = self.data["snapshot"] if self.data else None
         self.log_controls(home)
-        items, total = data.get("items", []), int(data.get("total", 0))
-        per_page = 24 if section == "inventory" else 20
-        self.pages = max(1, (total + per_page - 1) // per_page)
+        items = data.get("items", [])
+        self.page, self.pages, total = page_info(data, 24 if section == "inventory" else 20, self.page)
         self.page_label.configure(text=f"{self.page} / {self.pages}")
         if not home:
             self.summary.configure(text="连接渔场可查看渔获和钓点")

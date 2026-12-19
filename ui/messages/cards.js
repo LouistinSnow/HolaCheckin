@@ -90,7 +90,11 @@ async function openPacket(c,m,d,claimed=0) {
         received?div('mineAmount',`你领到了 ${num(received)} 果果`):null,
         closed?div('muted',closed):null,summary,detail,
         error?div('muted','进度刷新失败，显示上次记录。'+error):null
-    ],allowed?'拆红包':null,async()=>{
+    ],allowed?(session.signed?'拆红包':'登录后拆红包'):null,async()=>{
+        if(!session.signed) {
+            await signIn(()=>openPacket(c,m,d));
+            return false;
+        }
         requireThat(same(c),'请重新打开会话。');
         const n=await api('claim',{c:c.id,m:m.id});
         if(body.isConnected && same(c)) await openPacket(c,m,d,n);
@@ -126,6 +130,9 @@ async function sendCard(c,kind,data,note) {
     afterSend(c);
 }
 function packet(c) {
+    if(!session.signed) {
+        return ask('登录站点','红包需要本人网页登录。完成登录后，再填写金额并确认发送。','登录站点',()=>signIn(()=>packet(c)));
+    }
     const total=input('果果总额',5,'','number'), shares=input('份数',3,'1','number');
     const mode=select({equal:'普通红包',lucky:'拼手气红包'});
     const greeting=input('送你一份好运气',40), note=input('选填，随红包发送',2000);
@@ -138,6 +145,8 @@ function packet(c) {
             requireThat(Number.isInteger(amount)&&amount>=count&&amount<=20*count,'每份应为 1 至 20 个整数果果。');
             requireThat(mode.value!=='equal'||amount%count===0,'普通红包的总额需要能整除份数。');
             const data={mode:mode.value,total:amount,shares:count,greeting:greeting.value||greeting.placeholder};
+            if(group(c)) data.target={name:c.name,joinedSequence:c.joinedSequence,
+                memberIds:c.members.map(m=>m.userId).sort()};
             ask('确认发红包',`发送给「${c.name}」\n${data.greeting}\n共 ${count} 份，立即扣除 ${amount} 果果。`,
                 `确认发送 ${amount} 果果`,()=>sendCard(c,'chat.red-packet',data,note.value));
         });
@@ -170,7 +179,8 @@ function shareForm(c) {
             const options=select({'':'从鱼篓选择…',...Object.fromEntries(r.items.map(a=>[a.id,`${a.fish.name}  ·  ${a.lengthMm} mm  ·  ${a.weightGrams} g`]))});
             options.onchange=()=>ref.value=options.value;
             results.replaceChildren(field('我的鱼篓',options));
-            if(r.total>24)results.append(pager(r.page,Math.ceil(r.total/24),i=>{results.remove();catches(i);}));
+            const pages=+r.totalPages||Math.ceil(+(r.totalCount??r.total)/(+r.pageSize||24));
+            if(pages>1)results.append(pager(+r.page,pages,i=>{results.remove();catches(i);}));
         } catch {results.textContent='无法读取鱼篓，可填写本人渔获编号。';}
     }
     function change() {

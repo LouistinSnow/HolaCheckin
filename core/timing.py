@@ -33,6 +33,8 @@ def time_window(day, start, end, now, makeup=False):
             raise CheckinError(f"{day} 的补签日期须在 {previous_month} 至今天之间。")
         first = max(first, first.replace(hour=8, minute=0, second=0))
         last = min(last, last.replace(hour=22, minute=59, second=59))
+    elif first.hour < 8 or last.hour >= 23:
+        raise CheckinError(f"{day} 的正常签到须在北京时间 08:00:00 至 22:59:59 内，请调整起止时间。")
     if first > last:
         raise CheckinError(f"{day} 的时间段为空，请填写当天可用的起止时间。")
     return first, makeup_end(first, last, now) if makeup else last

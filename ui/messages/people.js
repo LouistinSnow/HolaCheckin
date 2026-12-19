@@ -61,7 +61,7 @@ async function signIn(next) {
     if(!session.me)session.me=await api('me');
     await api('signin');
     session.signed=true;
-    next();
+    return next();
 }
 function loginPane(next, message='') {
     return empty('登录站点查看通讯录',message||'站内通讯录和成员主页需要网页登录。请使用与个人令牌相同的账号。',
@@ -103,7 +103,7 @@ function directoryPage(selected=null) {
             const data=await api('directory',{query:{page,search:directorySearch,status:directoryStatus}});
             if(seq!==revision||!head.isConnected)return;
             directoryPageNo=+data.page;
-            const people=data.members;
+            const people=data.items??data.members??[];
             const count=span('muted',num(data.totalCount)+' 位成员');
             const rows=people.map(p=>{
                 const row=btn([avatar(p,36),div('grow',div('strong trunc',p.displayName),div('muted trunc','@'+p.userName)),
@@ -113,7 +113,7 @@ function directoryPage(selected=null) {
             });
             side.replaceChildren(div('listLabel',count),...rows);
             side.scrollTop=0;
-            const leave=btn('退出通讯录登录',async()=>{await api('signout');login('');},'link wide');
+            const leave=btn('退出站点登录',async()=>{await api('signout');login('');},'link wide');
             foot.replaceChildren(pager(directoryPageNo,+data.totalPages,i=>load(i)),leave);
             if(initial && selected) return profile(selected);
             memberId=null;

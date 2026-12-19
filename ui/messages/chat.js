@@ -43,7 +43,7 @@ function chatsPage() {
     else $('body').append(empty('选择一个会话',noticeError||'从左侧选择联系人，或发起一段新对话。',btn('发起聊天',()=>choosePeople(),'primary')));
 }
 function saveDraft() {
-    if(current && draftInput?.isConnected) drafts.set(current.id,{text:draftInput.value,quote});
+    if(current && draftInput?.isConnected) drafts.set(current.id,{text:draftInput.value,quote,joinedSequence:current.joinedSequence});
 }
 function replyTo(msg) {
     if (!draftInput?.isConnected || !canSpeak(current)) return;
@@ -84,7 +84,7 @@ function textContent(msg) {
     return box;
 }
 function messageNode(c,m) {
-    if (!m.senderId && !m.card) {
+    if (m.recalledAt || (!m.senderId && !m.card)) {
         const item=div('day pre',m.body); item.dataset.sequence=m.sequence; item.dataset.mid=m.id;
         return item;
     }
@@ -110,6 +110,7 @@ function messageNode(c,m) {
 function drawFeed(c, mode='keep', focusId=null) {
     const feed=$('feed');
     if (!feed || !same(c)) return;
+    removeRecalled(c);
     const wasDown=atEnd(feed), y=feed.scrollTop, h=feed.scrollHeight;
     const items=[];
     if(c.hasOlder) items.push(btn('查看更早的消息',()=>paginate(c,true),'link'));
@@ -218,6 +219,11 @@ async function openChat(id,focusId=null,destination=null) {
             focusId=(destination.mention && c.firstUnreadMentionId) || match?.id || c.messages.at(-1)?.id;
             if(focusId && !c.messages.some(m=>m.id===focusId)) return openChat(id,focusId);
         }
+        c.recalled=new Map();
+        c.recallCursor='0';
+        const prior=drafts.get(c.id);
+        if(prior && (String(prior.joinedSequence)!==String(c.joinedSequence)
+            || prior.quote && !c.messages.some(m=>m.id===prior.quote.id && !m.recalledAt))) prior.quote=null;
         current=c;
         lastRead=+(c.members.find(m=>self(m.userId))?.lastReadSequence||0);
         const feed=div('feed scroll'); feed.id='feed';
@@ -238,6 +244,7 @@ async function paginate(c,back) {
     try {
         const result=await api('chat',{c:c.id,query:{[back?'before':'after']:seq,take:40}});
         if(!same(c))return;
+        if(String(result.joinedSequence)!==String(c.joinedSequence))return openChat(c.id);
         const ids=new Set(c.messages.map(m=>m.id));
         const extra=result.messages.filter(m=>!ids.has(m.id));
         if (back) { c.hasOlder=result.hasOlder; c.messages.unshift(...extra); }
@@ -252,7 +259,8 @@ async function refreshInfo(c, force=false) {
         const last=c.messages.at(-1);
         const r=await api('chat',{c:c.id,query:last?{after:last.sequence,take:40}:{take:40}});
         if(!same(c) || c.loading) return;
-        if(['closed','adminOnly','myRole','blocked'].some(k=>r[k]!==c[k])) return openChat(c.id);
+        if(String(r.joinedSequence)!==String(c.joinedSequence) ||
+            ['closed','adminOnly','myRole','blocked'].some(k=>r[k]!==c[k])) return openChat(c.id);
         const prior=JSON.stringify([c.name,c.members.length,c.unreadMentions,c.firstUnreadMentionId,c.pinned,c.muted]);
         for(const k of ['name','members','unreadMentions','firstUnreadMentionId','pinned','muted']) c[k]=r[k];
         if(prior!==JSON.stringify([c.name,c.members.length,c.unreadMentions,c.firstUnreadMentionId,c.pinned,c.muted]))
@@ -282,14 +290,69 @@ async function refreshItems(c,m=null) {
     if(changed)drawFeed(c,'auto');
     if(m) return latest[0];
 }
-const pendingSends = new Map();
-// 同一窗口内只有回执确认后才丢弃原 nonce，断线重试不会生成第二个红包或订单。
+// 撤回按修订号排序，与原消息序号无关。迟到的历史页也不能恢复原文。
+function removeRecalled(c) {
+    if(!c.recalled?.size)return;
+    for(let i=0;i<c.messages.length;i++) {
+        const m=c.messages[i], mark=c.recalled.get(m.id);
+        if(mark) {
+            c.messages[i]={id:m.id,sequence:m.sequence,createdAt:m.createdAt,
+                recalledAt:mark.recalledAt||true,body:mark.body||'消息已撤回'};
+        } else if(m.quote && c.recalled.has(m.quote.messageId)) {
+            m.quote={messageId:m.quote.messageId,available:false};
+        }
+    }
+    if(same(c) && quote && c.recalled.has(quote.id))replyTo(null);
+    const draft=drafts.get(c.id);
+    if(draft?.quote && c.recalled.has(draft.quote.id))draft.quote=null;
+}
+async function syncRecalls(c,summary) {
+    if(!summary || !same(c))return;
+    if(String(summary.joinedSequence)!==String(c.joinedSequence))return openChat(c.id);
+    const target=BigInt(summary.recallRevision||0);
+    while(same(c) && BigInt(c.recallCursor)<target) {
+        const changes=await api('recalls',{c:c.id,query:{after:c.recallCursor}});
+        if(!same(c) || !changes.length)return;
+        const before=c.recallCursor;
+        for(const mark of changes) {
+            if(!mark.messageId || BigInt(mark.revision)<=BigInt(c.recallCursor))continue;
+            c.recalled.set(mark.messageId,mark);
+            c.recallCursor=String(mark.revision);
+        }
+        if(c.recallCursor===before)return;
+        removeRecalled(c);
+        if($('dialog').open)dismiss();
+        drawFeed(c);
+    }
+}
+
+const pendingSends=new Map(), inFlight=new Set();
+// 只有确定结果才移除原请求，断线后连同入群序号和确认金额原样重试。
 async function deliver(op,c,body) {
     const key=JSON.stringify([op,c,body]);
-    if(!pendingSends.has(key)) pendingSends.set(key,op==='checkout'?{...body,operationId:crypto.randomUUID()}:{...body,nonce:nonce()});
-    const data=await api(op,{c,body:pendingSends.get(key)});
-    pendingSends.delete(key);
-    return data;
+    requireThat(!inFlight.has(key),'正在等待本次操作的回执。');
+    if(!pendingSends.has(key)) {
+        const target=c && (current?.id===c?current:session.chats.find(row=>row.id===c));
+        const request={...body,operationId:nonce()};
+        if(target && group(target) && +target.joinedSequence>0)
+            request.expectedJoinedSequence=target.joinedSequence;
+        pendingSends.set(key,request);
+    }
+    inFlight.add(key);
+    try {
+        const data=await api(op,{c,body:pendingSends.get(key)});
+        pendingSends.delete(key);
+        if(op==='send' && current?.id===c)current.sentReceipt=data;
+        return data;
+    } catch(err) {
+        if(err.code==='membership-changed') {
+            pendingSends.delete(key);
+            await syncInbox();
+            throw new Error('入群信息已变化，请刷新会话并重新确认。');
+        }
+        if(err.code==='membership-lost')throw new Error('已无法访问该群，原请求仍待核对。');
+        throw err;
+    } finally { inFlight.delete(key); }
 }
 function afterSend(c) {
     syncInbox();
@@ -319,13 +382,17 @@ async function syncInbox() {
         const data=await api('inbox',{query:{take:200}});
         const changed=noticeError || JSON.stringify(data.conversations)!==JSON.stringify(session.chats);
         session.chats=data.conversations;
-        if (session.badges!==+data.unread || session.notices!==+data.unreadNotifications) {
-            session.badges=+data.unread;session.notices=+data.unreadNotifications;
+        const included=Array.isArray(data.notificationChannels)?
+            data.notificationChannels.reduce((sum,n)=>sum+(n.muted?0:+n.unread),0):+data.unreadNotifications;
+        if (session.badges!==+data.unread || session.notices!==+data.unreadNotifications || session.includedNotices!==included) {
+            session.badges=+data.unread;session.notices=+data.unreadNotifications;session.includedNotices=included;
             bindTabs();
         }
         noticeError='';
         if(changed)drawList();
+        if(current && same(current))await syncRecalls(current,session.chats.find(row=>row.id===current.id));
     } catch(err) {
+        if(err.retryAfter)session.resumeAt=Date.now()+1000*err.retryAfter;
         if(!noticeError) {
             noticeError=err.message;
             if(session.section==='chat') notify(err.message);
@@ -339,6 +406,10 @@ async function syncInbox() {
 async function resume() {
     clearTimeout(watchTimer);
     if(!session.active) return;
+    if(session.resumeAt>Date.now()) {
+        watchTimer=setTimeout(resume,session.resumeAt-Date.now());
+        return;
+    }
     if(!session.me && !session.tried) {
         session.tried=true;
         api('me').then(me=>{

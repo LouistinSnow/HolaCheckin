@@ -59,14 +59,14 @@ class MessageAlerts:
             self.cancel()
             return
         unread = self.inbox.unread
-        if self.displayed and not unread.get(self.displayed.chat):
+        if self.displayed and not unread.get(self.displayed.key):
             self.dismiss()
         for key in list(self.pending):
             if not unread.get(key):
                 del self.pending[key]
         for item in arrivals:
-            old = self.pending.get(item.chat)
-            self.pending[item.chat] = replace(item, count=item.count + (old.count if old else 0))
+            old = self.pending.get(item.key)
+            self.pending[item.key] = replace(item, count=item.count + (old.count if old else 0))
         if self.pending and not self.timer:
             # 留出当前会话上报已读的时间。后续几秒的增量合并为下一次提醒。
             delay = max(850, round(1000 * (self.next_alert - monotonic())))

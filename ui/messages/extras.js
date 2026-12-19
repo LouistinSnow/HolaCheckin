@@ -157,8 +157,9 @@ function noticePage() {
                 await api('readAll'); await syncInbox();filters();load(1);
             }),'subtle');
             const body=div('scroll grow cards');
-            // 通知摘要没有编号，只有时间唯一匹配时才自动标记，避免误读相邻通知。
-            const matches=destination?data.filter(m=>sameInstant(m.createdAt,destination.at)):[];
+            // 旧站点没有通知编号，仅在时间唯一匹配时定位。
+            const matches=destination?data.filter(m=>destination.noticeId ?
+                m.id===destination.noticeId : sameInstant(m.createdAt,destination.at)):[];
             let selected;
             for(const m of data) {
                 const head=div('bar',span('strong trunc',m.title),el('time','',stamp(m.createdAt,true)));

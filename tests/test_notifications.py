@@ -86,6 +86,24 @@ class NotificationTests(TestCase):
         self.assertEqual(item.count, 1)
         self.assertNotIn("聊天正文", item.body)
 
+    def test_channels_ignore_muted_history_and_compare_latest_ids(self):
+        def data(name, muted=False, ident="a"):
+            return dict(id=name, muted=muted, unread="2", latest=dict(id=ident, read=False, title=name))
+        tracker = n.InboxChanges()
+        tracker.update(dict(inbox(), notificationChannels=[data("wallet", True), data("farm")]))
+        latest = dict(inbox(), notificationChannels=[data("wallet", True, "b"), data("farm", False, "c")])
+        notice, = tracker.update(latest)
+        self.assertEqual((notice.channel, notice.count, notice.destination()["noticeId"]), ("farm", 1, "c"))
+        latest["notificationChannels"][0]["muted"] = False
+        self.assertEqual(tracker.update(latest), [])
+        self.assertEqual(tracker.update(dict(inbox(), notificationChannels=[])), [])
+
+    def test_replaced_chat_unread_with_same_count(self):
+        tracker = n.InboxChanges()
+        tracker.update(inbox(chat("a", 1, lastUnreadSequence="9")))
+        row, = tracker.update(inbox(chat("a", 1, lastUnreadSequence="10")))
+        self.assertEqual(row.count, 1)
+
     def test_volume_changes_sample_amplitude_without_changing_duration(self):
         def peak(volume):
             with wave.open(BytesIO(windows.chime(volume))) as sound:

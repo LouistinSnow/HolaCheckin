@@ -69,6 +69,12 @@ class Arrival:
     body: str
     count: int
     mention: bool = False
+    channel: str | None = None
+    notice_id: str | None = None
+
+    @property
+    def key(self):
+        return ("channel", self.channel) if self.channel else self.chat
 
     def content(self, total, preview):
         if not preview:
@@ -77,7 +83,10 @@ class Arrival:
         return compact(prefix + self.title, 48), compact(self.body, 120) or "点击查看详情"
 
     def destination(self):
-        return dict(chat=self.chat, at=self.at, mention=self.mention)
+        target = dict(chat=self.chat, at=self.at, mention=self.mention)
+        if self.notice_id:
+            target["noticeId"] = self.notice_id
+        return target
 
 
 class InboxChanges:
@@ -86,28 +95,47 @@ class InboxChanges:
     def __init__(self):
         self.previous = None
         self.unread = {}
+        self.sequences = {}
 
     def update(self, data):
-        current, unread, arrivals = {}, {}, []
+        current, unread, arrivals, sequences = {}, {}, [], {}
         for row in data["conversations"]:
             chat = row["id"]
             counts = int(row["unread"]), int(row.get("unreadMentions") or 0)
             # 两种计数都保留。取消静音不会把原有未读当作新消息。
             muted = bool(row.get("muted"))
             current[chat] = counts
+            sequences[chat] = row.get("lastUnreadSequence"), row.get("lastUnreadMentionSequence")
             unread[chat] = counts[muted]
             if self.previous is None:
                 continue
             delta = counts[muted] - self.previous.get(chat, (0, 0))[muted]
+            old_seq = self.sequences.get(chat, (None, None))[muted]
+            seq = sequences[chat][muted]
+            if old_seq is not None and seq is not None and int(seq) > int(old_seq):
+                delta = max(1, delta)
             if delta > 0 and not row.get("blocked"):
                 body = "有人在会话中提到了你" if muted else row.get("preview")
                 arrivals.append(Arrival(chat, row.get("updatedAt") or "", row.get("name") or "新消息",
                                         body, delta, muted))
-        notice_count = int(data.get("unreadNotifications") or 0)
-        unread[None] = notice_count
-        if self.previous is not None and notice_count > self.unread[None]:
-            notice = data.get("latestNotification") or {}
-            arrivals.append(Arrival(None, notice.get("createdAt") or "", notice.get("title") or "系统通知",
-                                    notice.get("excerpt"), notice_count - self.unread[None]))
-        self.previous, self.unread = current, unread
+        channels = data.get("notificationChannels")
+        if channels is None:
+            channels = [dict(id=None, unread=data.get("unreadNotifications"), latest=data.get("latestNotification"))]
+        for channel in channels:
+            name = channel.get("id")
+            key = ("channel", name) if name else None
+            notice = channel.get("latest") or {}
+            count = int(channel.get("unread") or 0)
+            current[key] = count, notice.get("id")
+            unread[key] = 0 if channel.get("muted") else count
+            if self.previous is None or not unread[key]:
+                continue
+            old, previous_id = self.previous.get(key, (0, None))
+            delta = count - old
+            if notice.get("id") and notice["id"] != previous_id and notice.get("read") is False:
+                delta = max(1, delta)
+            if delta > 0:
+                arrivals.append(Arrival(None, notice.get("createdAt") or "", notice.get("title") or "系统通知",
+                                        notice.get("excerpt"), delta, channel=name, notice_id=notice.get("id")))
+        self.previous, self.unread, self.sequences = current, unread, sequences
         return arrivals

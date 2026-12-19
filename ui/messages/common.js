@@ -26,7 +26,7 @@ port.addEventListener('message', ({data:r}) => {
     const task = requests.get(r.id);
     if (!task) return;
     requests.delete(r.id);
-    if (r.error) task.reject(Object.assign(new Error(r.error), {login:r.login}));
+    if (r.error) task.reject(Object.assign(new Error(r.error), {login:r.login,code:r.code,retryAfter:r.retryAfter}));
     else task.resolve(r.data);
 });
 
@@ -76,7 +76,14 @@ function notify(message) {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(()=>box.hidden=true, 3800);
 }
-function fail(err) { notify(err.message || '请求没有完成，请稍后重试。'); }
+function fail(err) {
+    if(err.login) {
+        session.signed=false;
+        ask('登录站点',err.message+' 登录后请重新确认操作。','登录',()=>signIn(()=>{}));
+        return;
+    }
+    notify(err.message || '请求没有完成，请稍后重试。');
+}
 function btn(label, fn, cls='', title='') {
     const node = el('button', cls, label);
     node.type='button';
@@ -169,7 +176,7 @@ const nonce=()=>crypto.randomUUID().replaceAll('-','');
 function requireThat(value, message) { if(!value) throw new Error(message); }
 function bindTabs() {
     const links = [
-        ['chat','chat','消息',Math.max(0,session.badges-session.notices)],
+        ['chat','chat','消息',Math.max(0,session.badges-(session.includedNotices??session.notices))],
         ['people','people','通讯录',0],['notices','bell','通知',session.notices],['shop','shop','装扮',0]
     ];
     $('rail').replaceChildren(avatar(session.me||{avatarKey:'sprout'},40),

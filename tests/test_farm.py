@@ -7,8 +7,8 @@ from unittest.mock import Mock, patch
 from contextlib import nullcontext
 
 from core.settings import CheckinError, FARM_DEFAULTS
-from core.farm import Farm, farm_time, operate_farm, order_reserve, run_farm_worker
-from core.manual import action_preview, trade_quantity, order_shortages
+from core.farm import Farm, farm_time, operate_farm, order_plots, order_reserve, run_farm_worker
+from core.manual import action_preview, trade_quantity, order_demand, order_shortages
 
 
 def example():
@@ -143,6 +143,170 @@ class FarmTests(TestCase):
         self.api.request.return_value = 200, self.data["snapshot"]
         self.farm = Farm(self.api, dict(active=None, accounts={}))
         self.farm.save = Mock()
+
+    def test_reserve_counts_only_plots_covering_net_demand(self):
+        s, order = self.farm.snapshot, self.data["board"]["items"][0]
+        order["items"][0].update(quantity=20, owned=8)
+        demand = order_demand(dict(items=[order, dict(order, id="second"), dict(order, completedUtc="done"),
+                                          dict(order, acceptedUtc=None)]))
+        self.assertEqual(demand, {"carrot":32})
+        base = s["plots"][3]
+        s["plots"] = [dict(base, slot=i, seasonId=str(i)) for i in range(1, 11)]
+        self.assertEqual(order_plots(s, demand, {}), 4)
+        s["plots"][0]["stolen"] = 6
+        self.assertEqual(order_plots(s, demand, {}), 5)
+        s["plots"][1]["crop"] = dict(base["crop"], shopGift=True)
+        s["plots"][2]["crop"] = dict(base["crop"], code="other")
+        s["plots"][3]["seasonId"] = None
+        s["plots"][4]["matureUtc"] = s["serverUtc"]
+        s["plots"][5]["stolen"] = 8
+        s["plots"][6]["unlocked"] = False
+        s["plots"][7].pop("yield")
+        self.assertEqual(order_plots(s, demand, {"9":"9", "10":"last-season"}), 2)
+
+    def test_six_reserved_four_growing_six_free_only_two_remain_empty(self):
+        farm = self.farm
+        farm.config.update(mode="orders", spareCrop="carrot")
+        farm.reserve = 6
+        farm.demand["carrot"] = 32
+        s = farm.snapshot
+        s["plots"] = ([dict(s["plots"][3], slot=i, seasonId=str(i)) for i in range(1,5)]
+                      + [dict(s["plots"][4], slot=i) for i in range(5,11)])
+        farm.inventory = Mock(return_value=([dict(self.data["seeds"][0], quantity=8)], {}))
+        farm.send = Mock(return_value=dict(succeeded=True))
+        needs = [(s["rules"]["crops"][0], None)]
+        farm.plant(needs, spare=True)
+        self.assertEqual(farm.send.call_args.kwargs["slots"], [5,6,7,8])
+        self.assertIn("实际预留 2 块", farm.messages[-1])
+        farm.state["sparePlots"] = {"2":"2"}
+        farm.plant(needs, spare=True)
+        self.assertEqual(farm.send.call_args.kwargs["slots"], [5,6,7])
+        farm.demand["carrot"] = 33
+        self.assertFalse(farm.plant(needs, spare=True))
+        self.assertEqual(farm.send.call_count, 2)
+
+    def test_schedule_after_water_uses_earliest_server_time_without_cap(self):
+        farm = self.farm
+        s = farm.snapshot
+        s["plots"] = s["plots"][1:3]
+        farm.config.update(mode="crop", crop="carrot")
+        farm.own_crops = Mock()
+        refreshed = deepcopy(s)
+        refreshed["plots"][1]["matureUtc"] = "2026-12-12T08:42:13Z"
+        self.api.request.reset_mock()
+        self.api.request.side_effect = [(200, {"succeeded":True}), (200, refreshed)]
+        farm.run()
+        self.assertAlmostEqual(farm.state["maturesAt"] + farm.clock_offset,
+                               farm_time(refreshed["plots"][1]["matureUtc"]), delta=.01)
+        self.assertGreater(farm.state["nextRun"] - farm.state["lastRun"], 1100)
+        self.assertTrue(farm.state["probe"])
+        self.assertIn("3 号地", farm.state["nextReason"])
+        self.assertEqual(self.api.request.call_count, 2)
+
+    def test_two_midpoints_are_consumed_once_then_wait_for_maturity(self):
+        farm, s = self.farm, self.farm.snapshot
+        farm.config.update(mode="crop", crop="carrot")
+        s["plots"] = [s["plots"][3]]
+        plot = s["plots"][0]
+        plot["matureUtc"] = "2026-12-12T08:15:00Z"
+        farm.plan_next(plot, None)
+        self.api.request.reset_mock()
+        for when in ("2026-12-12T07:55:00Z", "2026-12-12T08:05:00Z"):
+            self.assertAlmostEqual(farm.state["nextRun"] + farm.clock_offset, farm_time(when), places=3)
+            s["serverUtc"] = when
+            farm.refresh()
+            self.assertTrue(farm.check_maturity())
+        self.assertEqual(self.api.request.call_count, 2)
+        self.assertTrue(all(c.args[0]=="GET" for c in self.api.request.call_args_list))
+        self.assertFalse(farm.state["probe"])
+        self.assertAlmostEqual(farm.state["nextRun"] + farm.clock_offset, farm_time(plot["matureUtc"]) + 2, places=3)
+
+    def test_midpoint_sees_earlier_maturity_or_harvest_and_other_work(self):
+        farm, s = self.farm, self.farm.snapshot
+        farm.config.update(mode="orders")
+        s["plots"] = [s["plots"][3]]
+        plot = s["plots"][0]
+        farm.plan_next(plot, (farm_time("2026-12-12T08:20:00Z"), "订单刷新"))
+        s["serverUtc"] = "2026-12-12T08:10:01Z"
+        plot["matureUtc"] = "2026-12-12T08:14:00Z"
+        farm.refresh()
+        original = deepcopy(farm.state)
+        self.assertTrue(farm.check_maturity())
+        self.assertFalse(farm.state["probe"])
+        self.assertAlmostEqual(farm.state["nextRun"] + farm.clock_offset, farm_time(plot["matureUtc"])+2)
+        farm.state.update(original)
+        plot["matureUtc"] = "2026-12-12T08:35:00Z"
+        self.assertTrue(farm.check_maturity())
+        self.assertEqual(farm.state["nextReason"], "订单刷新")
+        farm.state.update(original)
+        plot["matureUtc"] = s["serverUtc"]
+        self.assertFalse(farm.check_maturity())
+
+    def test_probes_allow_for_large_water_reduction_across_plots(self):
+        farm, s = self.farm, self.farm.snapshot
+        s["rules"].update(waterReductionPercent="10", waterMaxReductionPercent="30")
+        s["plots"] = [s["plots"][1],s["plots"][2]]
+        first, other = s["plots"]
+        first.update(waterCount=1, maxWaters=1, matureUtc="2026-12-12T22:45:00Z")
+        other.update(waterCount=0, maxWaters=1, matureUtc="2026-12-12T23:00:00Z")
+        other["crop"]["growthMinutes"] = 900
+        start = farm_time(s["serverUtc"])
+        self.assertEqual(farm.crop_checks(start+900*60), [start+300*60, start+825*60+2])
+        other["waterCount"] = 1
+        self.assertEqual(farm.crop_checks(start+900*60), [])
+        other["waterCount"] = 0
+        self.assertEqual(farm.crop_checks(start+12*60), [start+360])
+        self.assertEqual(farm.crop_checks(start+599), [])
+
+    def test_idle_and_earlier_independent_events(self):
+        farm = self.farm
+        farm.config.update(mode="orders", feed=True)
+        farm.own_crops = Mock()
+        farm.snapshot["plots"] = []
+        farm.run()
+        self.assertEqual(farm.state["nextReason"], "看门狗守护到期")
+        farm.own_crops.side_effect = lambda: farm.wake(farm_time("2026-12-12T09:00:00Z"), "订单刷新")
+        farm.run()
+        self.assertEqual(farm.state["nextReason"], "订单刷新")
+        farm.config["feed"] = False
+        farm.own_crops.side_effect = None
+        farm.run()
+        self.assertAlmostEqual(farm.state["nextRun"]+farm.clock_offset, farm_time("2026-12-12T16:00:02Z"))
+        self.assertIn("次日", farm.state["nextReason"])
+
+    def test_worker_rearms_after_persistent_failure_respects_retry_after(self):
+        farm = self.farm
+        farm.settings["active"] = farm.account
+        farm.state.update(config=dict(FARM_DEFAULTS, mode="orders"), origin=self.api.origin)
+        self.api.retry_after = 720
+        self.api.request.return_value = 429, {"message":"请稍后再试"}
+        self.api.reason.return_value = "请稍后再试"
+        with (
+            patch("core.farm.farm_lock", return_value=nullcontext()),
+            patch("core.farm.load_farm_settings", return_value=farm.settings),
+            patch("core.farm.save_farm_settings"),
+            patch("core.farm.origin_setting", return_value=self.api.origin),
+            patch("core.farm.HolaApi", return_value=self.api),
+            patch("core.farm.WindowsScheduler") as scheduler,
+        ):
+            run_farm_worker()
+            scheduler.return_value.register_farm.assert_called_once_with(farm.state["nextRun"])
+            self.assertGreaterEqual(farm.state["nextRun"]-farm.state["lastRun"],720)
+            self.api.request.reset_mock()
+            run_farm_worker()
+            self.api.request.assert_not_called()
+            operate_farm("farm-pause", account=farm.account)
+            scheduler.return_value.remove_task.assert_called_once()
+            self.assertEqual(farm.state["nextRun"],0)
+
+    def test_confirmed_soil_upgrade_includes_previous_level_and_version(self):
+        s = self.farm.snapshot
+        s["rules"]["soils"].append(dict(level=3, price=20, requiredLevel=2))
+        self.api.request.side_effect = [(200, dict(succeeded=True)), (200,s)]
+        self.farm.manual(self.farm.offer("UpgradeSoil", 1))
+        command = json.loads(self.api.request.call_args_list[-2].kwargs["body"])
+        self.assertEqual(command["expectedLevel"], 2)
+        self.assertEqual(command["version"], s["version"])
 
     def test_preview_actions(self):
         """所有手动动作必须产生已确认的指令。无输入，无返回值。"""
@@ -389,6 +553,75 @@ class FarmTests(TestCase):
         self.assertTrue(self.farm.manual_batch([job])["failure"])
         self.assertEqual(posts, [])
 
+    def test_neighbor_water_two_absolute_checks_then_actual_protection(self):
+        posts = self.visits()
+        farm, n = self.farm, self.data["neighbor"]
+        n["rules"].update(waterReductionPercent="10", waterMaxReductionPercent="30", matureProtectionMinutes=15)
+        p = n["plots"][0]
+        n["plots"] = [p]
+        p["crop"]["growthMinutes"] = 900
+        p.update(matureUtc="2026-12-12T22:45:00Z", protectedUntilUtc="2026-12-12T23:00:00Z",
+                 maxWaters=1, waterCount=0, canSteal=False)
+        start = farm_time(n["serverUtc"])
+        first, second = start + 810*60+2, start + 855*60+2
+        self.assertEqual(farm.neighbor_due(n,start,set()),first)
+        self.assertEqual(farm.neighbor_due(n,first,set()),second)
+        self.assertEqual(farm.neighbor_due(n,second,set()), start+915*60)
+        p.update(waterCount=1, matureUtc="2026-12-12T21:15:00Z", protectedUntilUtc="2026-12-12T21:30:00Z")
+        self.assertEqual(farm.neighbor_due(n,first,set()),start+825*60)
+        self.assertNotIn("neighbor",farm.state["neighborChecks"])
+        self.assertEqual(posts, [])
+
+    def test_neighbor_probe_only_reads_due_neighbor_and_replans_after_watering(self):
+        posts = self.visits()
+        farm, n = self.farm, self.data["neighbor"]
+        n["rules"].update(waterReductionPercent=10, waterMaxReductionPercent=30, matureProtectionMinutes=15)
+        p = n["plots"][0]
+        n["plots"] = [p]
+        p["crop"]["growthMinutes"] = 100
+        p.update(matureUtc="2026-12-12T09:25:00Z", protectedUntilUtc="2026-12-12T09:40:00Z",
+                 maxWaters=1, waterCount=0, canSteal=False)
+        start = farm_time(n["serverUtc"])
+        farm.state.update(neighbors={"neighbor":start, "future":start+50000}, scanAt=start+40000)
+        farm.run()
+        self.assertEqual(farm.state["nextReason"],"复查邻居浇水和成熟时间")
+        self.assertAlmostEqual(farm.state["nextRun"]+farm.clock_offset, start+5402, places=3)
+        farm.config.update(mode="orders",feed=True)
+        farm.snapshot["plots"] = []
+        farm.snapshot["serverUtc"] = n["serverUtc"] = "2026-12-12T09:15:02Z"
+        farm.clock_offset += 5402
+        p.update(waterCount=1,matureUtc="2026-12-12T09:15:00Z",protectedUntilUtc="2026-12-12T09:30:00Z")
+        farm.own_crops = Mock()
+        farm.auto_feed = Mock()
+        self.api.request.reset_mock()
+        farm.run(scheduled=True)
+        farm.own_crops.assert_not_called()
+        farm.auto_feed.assert_not_called()
+        self.api.request.assert_called_once()
+        self.assertEqual(self.api.request.call_args.kwargs["query"], {"ownerId":"neighbor"})
+        self.assertAlmostEqual(farm.state["nextRun"]+farm.clock_offset,start+6300,places=3)
+        self.assertEqual(posts, [])
+        n["serverUtc"] = "2026-12-12T09:30:01Z"
+        farm.clock_offset += 899
+        p["canSteal"] = True
+        farm.run(scheduled=True)
+        self.assertEqual([row["action"] for row in posts], ["Steal"])
+        self.assertEqual(posts[0]["itemId"], "season-z")
+
+    def test_watered_neighbor_fixed_protection_and_attempts(self):
+        self.visits()
+        farm, n = self.farm, self.data["neighbor"]
+        n["rules"].update(waterReductionPercent=10, waterMaxReductionPercent=30, matureProtectionMinutes=15)
+        p = n["plots"][0]
+        n["plots"] = [p]
+        p.update(matureUtc="2026-12-12T09:25:00Z", maxWaters=1, waterCount=1, canSteal=False)
+        start = farm_time(n["serverUtc"])
+        self.assertEqual(farm.neighbor_due(n,start,set()),start+115*60)
+        p.update(waterCount=0)
+        n["protectionUntilUtc"]="2026-12-12T11:00:00Z"
+        self.assertEqual(farm.neighbor_due(n,start,set()),start+195*60)
+        self.assertGreater(farm.neighbor_due(n,start,{8}),start+195*60)
+
     def test_steal_protection(self):
         """成熟地块处于保护期时等待准确到期时间，保护解除后才能提交。无输入，无返回值。"""
         posts = self.visits()
@@ -524,24 +757,21 @@ class FarmTests(TestCase):
         self.farm.auto_feed()
         self.assertEqual(calls[-1].args[0], "FeedDog")
 
-    def test_worker_wait_unlocked(self):
-        """秒级复查等待期间不持有互斥锁，用户切为暂停后任务不会提交。无输入，无返回值。"""
+    def test_worker_early_logon_migrates_once_without_http(self):
         settings = {"active": "a", "accounts": {"a": {"nextRun": 123}}}
-
-        def pause(seconds):
-            """输入 seconds 为等待秒数。模拟用户在后台等待时暂停，无返回值。"""
-            self.assertEqual(seconds, 23)
-            settings["active"] = None
-
         with (
             patch("core.farm.load_farm_settings", return_value=settings),
             patch("core.farm.epoch_now", return_value=100),
             patch("core.farm.farm_lock", return_value=nullcontext()),
-            patch("core.farm.sleep", side_effect=pause) as sleep,
+            patch("core.farm.save_farm_settings"),
+            patch("core.farm.WindowsScheduler") as scheduler,
             patch("core.farm.HolaApi") as api,
         ):
             run_farm_worker()
-            sleep.assert_called_once()
+            run_farm_worker()
+            settings["active"] = None
+            run_farm_worker()
+            scheduler.return_value.register_farm.assert_called_once_with(123)
             api.assert_not_called()
 
     def test_harvest_sell_and_replant(self):
@@ -642,10 +872,11 @@ class FarmTests(TestCase):
 
         self.api.request.side_effect = request
         farm.run()
-        self.assertEqual([p["slots"] for p in posts if p["action"] == "Plant"], [[1], [2], [3]])
-        self.assertEqual(farm.state["sparePlots"], {"2": "new-2", "3": "new-3"})
-        self.assertEqual([p["slots"] for p in posts if p["action"] == "Water"], [[1, 2, 3]])
-        self.assertTrue(all(not p["crop"] for p in s["plots"][3:]))
+        self.assertEqual([p["slots"] for p in posts if p["action"] == "Plant"], [[1], [2], [3, 4]])
+        self.assertEqual(farm.state["sparePlots"], {"2": "new-2", "3": "new-3", "4": "new-4"})
+        self.assertEqual([p["slots"] for p in posts if p["action"] == "Water"], [[1, 2, 3, 4]])
+        self.assertTrue(all(not p["crop"] for p in s["plots"][4:]))
+        self.assertIn("订单在种 1 块", farm.state["status"])
         s["serverUtc"] = "2026-12-12T08:05:00Z"
         s["plots"][2]["seasonId"] = "manually-replanted"
         owned.update(reservedQuantity=29)
@@ -656,14 +887,14 @@ class FarmTests(TestCase):
         }})
         farm.save = Mock()
         farm.run()
-        self.assertEqual([p["slots"] for p in posts if p["action"] == "Harvest"], [[1, 3], [2]])
-        self.assertEqual([p["quantity"] for p in posts if p["action"] == "Sell"], [5])
+        self.assertEqual([p["slots"] for p in posts if p["action"] == "Harvest"], [[1, 3], [2, 4]])
+        self.assertEqual([p["quantity"] for p in posts if p["action"] == "Sell"], [13])
         self.assertEqual(owned["quantity"], 29)
         self.assertEqual(farm.state["sales"]["spare:2:carrot"]["quantity"], 3)
         self.assertEqual(posts[-1]["slots"], [1, 2, 3])
         self.assertEqual(posts[-1]["action"], "Water")
         self.assertTrue(all(not p["crop"] for p in s["plots"][3:]))
-        self.assertIn("出售收入 10 果果", farm.state["status"])
+        self.assertIn("出售收入 26 果果", farm.state["status"])
 
     def test_three_order_estimate_and_insufficient_land(self):
         farm, board = self.farm, self.data["board"]
@@ -844,6 +1075,7 @@ class FarmTests(TestCase):
             patch("core.farm.load_farm_settings", return_value=settings),
             patch("core.farm.save_farm_settings"),
             patch("core.farm.HolaApi", return_value=self.api),
+            patch("core.farm.WindowsScheduler"),
         ):
             operate_farm("_farm-run")
         self.assertIn("账号已切换", settings["accounts"]["old"]["status"])

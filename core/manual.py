@@ -252,13 +252,13 @@ def growing_yields(snapshot):
     """输入 snapshot 为自家农场快照，返回各作物当前预计净收成（个）。"""
     growing = Counter()
     for plot in snapshot["plots"]:
-        if plot["crop"]:
-            growing[plot["crop"]["code"]] += max(0, int(plot["yield"]) - int(plot["stolen"]))
+        if plot["crop"] and not plot["crop"].get("shopGift"):
+            growing[plot["crop"]["code"]] += max(0, int(plot.get("yield") or 0) - int(plot.get("stolen") or 0))
     return growing
 
 
-def order_shortages(board, snapshot):
-    """输入 board 为订单板、snapshot 为自家农场。返回 N 个缺货作物编码及预计缺口（个），扣除预计收成。"""
+def order_demand(board):
+    """合并已接未交订单。相同品种共用同一份库存。"""
     stock, need = Counter(), Counter()
     for o in board["items"]:
         if not o["acceptedUtc"] or o["completedUtc"]:
@@ -267,5 +267,9 @@ def order_shortages(board, snapshot):
             code = item["crop"]["code"]
             stock[code] = max(stock[code], int(item["owned"]))
             need[code] += int(item["quantity"])
-    stock.update(growing_yields(snapshot))
     return need - stock
+
+
+def order_shortages(board, snapshot):
+    """返回按品种扣除库存与在田净收成后的缺口。"""
+    return order_demand(board) - growing_yields(snapshot)
