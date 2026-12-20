@@ -3,7 +3,8 @@
 from datetime import datetime
 
 from core.api import HolaApi, close_connection
-from core.settings import BEIJING, CheckinError
+from core.guides import read_guide
+from core.settings import BEIJING, CheckinError, identity_key, token_for
 
 
 BOARDS = {
@@ -24,8 +25,6 @@ PERIODS = {"all": "总榜", "week": "周榜", "month": "月榜"}
 def periods(board):
     if board == "fruit":
         return ("all",)
-    if board == "fishing-catches":
-        return ("all", "week")
     return tuple(PERIODS)
 
 
@@ -40,9 +39,13 @@ def score_text(board, row):
     return score
 
 
-def read_board(origin, board, period, page):
+def read_board(origin, board, period, page, account=None):
     if board not in BOARDS or period not in periods(board) or type(page) is not int or page < 1:
         raise CheckinError("请选择可用的榜单、周期和页码。")
+    if board == "fishing-catches" and period == "month":
+        # 综合接口的渔获榜不接受 month。其余周期继续使用原 rank 权限。
+        return read_guide(origin, account or identity_key(origin, token_for(origin)),
+                          "catches", period=period, page=page)
     api = HolaApi(origin, "rank")
     try:
         status, data = api.request("GET", "/api/leaderboards", query=dict(board=board, period=period, page=page))

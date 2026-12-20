@@ -1,8 +1,11 @@
 """消息页生命周期。每次更换站点或令牌都释放视图与登录会话，旧任务不能回填新账号。"""
 
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import json
 import os
+import re
+from uuid import uuid4
 from pathlib import Path
 from queue import SimpleQueue, Empty
 import subprocess
@@ -82,6 +85,8 @@ def smoke_test(root):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         view = View(frame, "", Path(folder))
         deadline = monotonic() + 35
+        receipt_denied = False
+        channel_opened = False
         try:
             while monotonic() < deadline:
                 root.update()
@@ -93,13 +98,30 @@ def smoke_test(root):
                 if event.get("event") == "failed":
                     return False
                 if event.get("event") == "ready":
+                    view.send("checkinReceipt", id="offline", operation="test", user="test",
+                              origin="https://example.invalid")
                     view.send("post", value={"active": True})
+                if event.get("eventName") == "receipt" and event.get("id") == "offline":
+                    receipt_denied = event.get("status") == "401" and not event.get("data")
                 if event.get("action") == "inbox":
                     view.send("post", value={"id": event["id"], "data": {
-                        "conversations": [], "unread": 0, "unreadNotifications": 0}})
+                        "conversations": [], "unread": 1, "unreadNotifications": 1,
+                        "notificationChannels": [dict(id="system", name="系统通知", unread=1, muted=False)]}})
+                    if not channel_opened:
+                        view.send("post", value={"openMessage": {"channel": "system", "noticeId": "offline-1"}})
+                if event.get("action") == "notices":
+                    if event["args"]["query"] != dict(page=1, channel="system", unreadOnly="false"):
+                        return False
+                    channel_opened = True
+                    view.send("post", value={"id": event["id"], "data": [
+                        dict(channel="system", id="offline-1", title="离线通知测试", body="打开后保留未读状态。",
+                             createdAt="2026-12-20T01:00:00Z", read=False)]})
                     view.send("capture")
+                if event.get("action") in ("readOne", "readAll", "channelRead"):
+                    return False
                 if event.get("shot"):
-                    return event["shot"].startswith("iVBOR") and len(event["shot"]) > 10000
+                    return (receipt_denied and channel_opened and event["shot"].startswith("iVBOR")
+                            and len(event["shot"]) > 10000)
             return False
         finally:
             view.close()
@@ -115,7 +137,7 @@ class MessagePanel:
         self.view = self.account = self.me = self.badge = self.timer = None
         self.writer = None
         self.writes = set()
-        self.packet_id = None
+        self.packet_id = self.receipt = None
         self.visible = self.ready = self.active = False
         self.epoch = self.next_poll = self.unread = 0
         self.request_no = self.last_inbox = 0
@@ -166,7 +188,7 @@ class MessagePanel:
         self.app.tabs.fit_features()
 
     def clear(self):
-        self.packet_id = None
+        self.packet_id = self.receipt = None
         self.epoch += 1
         self.alerts.reset()
         self.destination = None
@@ -256,6 +278,9 @@ class MessagePanel:
                 self.start.pack()
                 self.info.configure(text="消息中心启动失败。请检查 Microsoft Edge WebView2 运行时与程序文件。")
                 return
+            if event.get("eventName") == "receipt":
+                self.finish_receipt(event)
+                continue
             if event.get("event") == "packet" and event.get("id") == self.packet_id:
                 self.packet_id = None
                 if event.get("success"):
@@ -270,6 +295,46 @@ class MessagePanel:
                 self.dispatch(event)
         if self.view:
             self.timer = self.parent.after(40 if self.visible else 250, self.pump)
+
+    def receipt_identity(self, row):
+        base, url = parse_origin(self.app.origin)
+        user = (self.me or {}).get("userId")
+        if not self.ready or not self.view or not user or url.scheme != "https":
+            raise CheckinError("请到「消息中心 → 通讯录」登录同一 HTTPS 账号，再核对原请求。")
+        if (row["origin"] != base or self.account != identity_key(base, token_for(base))
+                or sha256(user.encode()).hexdigest() != row["account_key"]):
+            raise CheckinError("当前站点或账号与原请求不符，请切回原账号后核对。")
+        return base, user
+
+    def check_receipt(self, row):
+        if self.receipt:
+            raise CheckinError("上一笔签到回执仍在查询中。")
+        base, user = self.receipt_identity(row)
+        operation = json.loads(row["request_body"] or "{}").get("operationId")
+        if not isinstance(operation, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", operation):
+            raise CheckinError("无法识别本机原操作号，请查看站点历史。")
+        key = uuid4().hex
+        self.receipt = (key, row, operation)
+        self.view.send("checkinReceipt", id=key, origin=base, user=user, operation=operation)
+        self.app.notice.set("正在只读查询原签到回执…")
+
+    def finish_receipt(self, event):
+        if not self.receipt or self.receipt[0] != event.get("id"):
+            return
+        _, row, operation = self.receipt
+        self.receipt = None
+        try:
+            self.receipt_identity(row)
+            if event.get("status") in ("401", "403"):
+                raise CheckinError("请到「消息中心 → 通讯录」登录与令牌一致的账号。")
+            if event.get("status") == "404":
+                raise CheckinError("站点暂未查到原请求，未重送。请稍后核对。")
+            if event.get("status") != "200" or self.app.busy:
+                raise CheckinError("暂时无法核对，未重送签到，请稍后重查。")
+            self.app.invoke("receipt", plan_id=row["id"], operation=operation, account=row["account_key"],
+                            result=event.get("data"))
+        except CheckinError as exc:
+            self.app.notice.set(str(exc) + " 可查看「站点历史」。")
 
     def profiles(self, op, args, key):
         if op == "signin":
@@ -302,7 +367,9 @@ class MessagePanel:
 
                 self.alerts.sound(args.get("volume"), played)
                 return
-            if op in ("read", "mention") and not self.active:
+            if op in messaging.CHANNEL_FIELDS and not self.active:
+                raise CheckinError("请在前台管理通知频道。")
+            if op in ("read", "mention", "readOne", "readAll") and not self.active:
                 raise CheckinError("请在前台阅读消息。")
             packet = op == "claim" or op == "card" and (args.get("body") or {}).get("kind") == "chat.red-packet"
             if self.packet_id is not None and (packet or op in ("signin", "signout")):

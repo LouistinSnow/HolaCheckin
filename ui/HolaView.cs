@@ -24,7 +24,7 @@ sealed class HolaView : Form {
     string origin, expected;
     readonly Dictionary<string, string> pending = new Dictionary<string, string>();
     bool signedIn;
-    string packetId;
+    string packetId, receiptId;
     static readonly string SessionScript = ReadSessionScript();
 
     static string ReadSessionScript() {
@@ -152,6 +152,18 @@ sealed class HolaView : Form {
                         PacketDone(false);
                     } else Fetch(packetId, (string)cmd["path"], true, cmd["body"]);
                     break;
+                case "checkinReceipt":
+                    string requestId = (string)cmd["id"];
+                    string operation = (string)cmd["operation"];
+                    if (!signedIn || site == null || receiptId != null || !SameSite(site.CoreWebView2.Source)
+                            || origin != (string)cmd["origin"] || expected != (string)cmd["user"]
+                            || !System.Text.RegularExpressions.Regex.IsMatch(operation, @"\A[A-Za-z0-9_-]{1,120}\z")) {
+                        Console.WriteLine(json.Serialize(new { eventName = "receipt", id = requestId, status = "401" }));
+                        break;
+                    }
+                    receiptId = requestId;
+                    Fetch(requestId, "/api/checkin/requests/" + operation);
+                    break;
                 case "profiles":
                     if (!signedIn) Post(new {id = cmd["id"], error = "请先登录站点查看通讯录。", login = true});
                     else Fetch((string)cmd["id"], (string)cmd["path"]);
@@ -169,6 +181,7 @@ sealed class HolaView : Form {
     }
 
     void EndLogin() {
+        if (receiptId != null) ReceiptDone(null, "401");
         signedIn = false;
         pending.Clear();
         if (login != null) login.Dispose();
@@ -217,6 +230,12 @@ sealed class HolaView : Form {
         packetId = null;
     }
 
+    // 签到回执只发回桌面控制器，不传给聊天页面。
+    void ReceiptDone(object data, string status) {
+        Console.WriteLine(json.Serialize(new { eventName = "receipt", id = receiptId, data, status }));
+        receiptId = null;
+    }
+
     void Fetch(string id, string path, bool packet = false, object body = null) {
         var key = Guid.NewGuid().ToString("N");
         if (pending.ContainsValue(id)) return;
@@ -227,6 +246,7 @@ sealed class HolaView : Form {
         timer.Tick += (s,e) => {
             timer.Dispose();
             if (!pending.Remove(key)) return;
+            if (id == receiptId) { ReceiptDone(null, "timeout"); return; }
             if (packet) {
                 Post(new {id, error = "红包结果未确认，请核对消息和流水，勿重复发送。"});
                 PacketDone(false);
@@ -249,7 +269,11 @@ sealed class HolaView : Form {
         if (res == null || !res.ContainsKey("key") || !(res["key"] is string) ||
             !pending.TryGetValue((string)res["key"], out id)) return;
         pending.Remove((string)res["key"]);
-        if (id == packetId) {
+        if (id == receiptId) {
+            bool matched = signedIn && res.ContainsKey("user") && (res["user"] as string) == expected;
+            if (matched && res.ContainsKey("data")) ReceiptDone(res["data"], "200");
+            else ReceiptDone(null, res.ContainsKey("status") ? Convert.ToString(res["status"]) : "401");
+        } else if (id == packetId) {
             bool success = res.ContainsKey("user") && (res["user"] as string) == expected && res.ContainsKey("data");
             if (success) Post(new {id, data = res["data"]});
             else {

@@ -1,12 +1,12 @@
-"""渔场页的湖景、耐心刻度与按鱼种着色的列表图标。所有尺寸随窗口缩放。"""
+"""渔场页的湖景、耐心刻度与站点图鉴原图。所有尺寸随窗口缩放。"""
 
 from datetime import datetime
-import re
 
 from PIL import Image, ImageDraw, ImageTk
 
 from core.angling import GREEN_START, RED_START, YELLOW_START, timestamp
 from core.settings import BEIJING
+from ui.atlas_art import FISH, thumbnail
 from ui.dpi import font, px
 from ui.notices import fit
 from ui.scenery import Scene
@@ -93,32 +93,19 @@ class Lake(Scene):
 
 
 def fish_icon(parent, fish, checked=None, scale=1):
-    """列表鱼形采用站点配色，允许不同体型，忽略无效颜色。"""
-    color = fish.get("color", "")
-    if not re.fullmatch("#[0-9a-fA-F]{6}", color):
-        color = "#2b9985"
-    body = Image.new("RGBA", (192, 144))
-    pen = ImageDraw.Draw(body)
-    pen.rounded_rectangle((0, 0, 191, 143), 36, "#eff7f5")
-    slim = (int(fish.get("shape", 0)) % 3) * 7
-    pen.polygon(((118, 73), (164, 38), (157, 72), (167, 108)), fill=color)
-    pen.polygon(((66, 53), (108, 19+slim), (118, 54)), fill=color)
-    pen.ellipse((24, 34+slim, 138, 110-slim), fill=color)
-    pen.ellipse((28, 52+slim, 132, 110-slim), fill="#ffdfaa")
-    pen.ellipse((24, 34+slim, 137, 95-slim), fill=color)
-    pen.polygon(((78, 74), (111, 69), (99, 93)), fill="#ffcb79")
-    pen.ellipse((47, 57, 67, 77), fill="white")
-    pen.ellipse((50, 60, 62, 73), fill="#16353d")
-    width = 48
+    """图鉴、榜单、鱼篓和垂钓记录共用同一张图。勾选标记不覆盖鱼身。"""
+    width, height = px(48 * scale), px(36 * scale)
+    body = thumbnail(FISH.get(fish["code"]), width, height)
     if checked is not None:
-        width += 26
-        row = Image.new("RGBA", (width * 4, 144))
-        row.paste(body, (104, 0))
-        pen = ImageDraw.Draw(row)
+        margin = px(26 * scale)
+        row = Image.new("RGBA", (width + margin, height))
+        row.paste(body, (margin, 0))
+        mark = Image.new("RGBA", (104, 144))
+        pen = ImageDraw.Draw(mark)
         pen.rounded_rectangle((1, 39, 66, 104), 15, "#08684e" if checked else "white",
                               outline="#08684e" if checked else "#9bb5ae", width=5)
         if checked:
             pen.line((15, 72, 28, 85, 53, 58), fill="white", width=8, joint="curve")
+        row.paste(mark.resize((margin, height), Image.Resampling.LANCZOS), (0, 0))
         body = row
-    size = px(width * scale), px(36 * scale)
-    return ImageTk.PhotoImage(body.resize(size, Image.Resampling.LANCZOS), master=parent)
+    return ImageTk.PhotoImage(body, master=parent)

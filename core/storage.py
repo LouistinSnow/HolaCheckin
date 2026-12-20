@@ -46,7 +46,7 @@ def open_db(path):
     """打开计划库并建立表。path 为标量文件路径或 :memory:，返回 SQLite 连接，无物理单位。"""
     db = sqlite3.connect(path, timeout=25)
     db.row_factory = sqlite3.Row
-    if db.execute("PRAGMA user_version").fetchone()[0] >= 6:
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 7:
         return db
     db.executescript(SCHEMA)
     if db.execute("PRAGMA user_version").fetchone()[0] < 4:
@@ -99,4 +99,9 @@ def open_db(path):
             )
             db.execute("CREATE INDEX pending_orders ON plans(order_id) WHERE state='pending'")
             db.execute("PRAGMA user_version = 6")
+        if db.execute("PRAGMA user_version").fetchone()[0] < 7:
+            # 使用原 scheduled 状态和唯一索引。保留原抽签时刻，单独记录下次只读复查。
+            db.execute("ALTER TABLE plans ADD COLUMN precheck_count INTEGER NOT NULL DEFAULT 0")
+            db.execute("ALTER TABLE plans ADD COLUMN precheck_at TEXT")
+            db.execute("PRAGMA user_version = 7")
     return db

@@ -13,6 +13,7 @@ from core.settings import (
     MAKEUP_BATCHES,
     SLOT_NAME,
     CheckinError,
+    ReadUnavailable,
     beijing_now,
     origin_setting,
     known_account,
@@ -31,6 +32,39 @@ from core.timing import (
     random_second,
     time_window,
 )
+
+
+PRECHECK_DELAYS = (30, 60, 120)
+
+
+def calendar_today(calendar):
+    """只信任站点今天的完整占用列表。历史记录和本机推测不能证明某时段空闲。"""
+    try:
+        now = datetime.fromisoformat(calendar["serverNow"])
+        if now.tzinfo is None:
+            raise ValueError
+        now = now.astimezone(BEIJING).replace(microsecond=0)
+        if now.date().isoformat() != calendar["today"] or calendar.get("bound") is False:
+            raise ValueError
+        today, = [day for day in calendar["days"] if day["date"] == calendar["today"]]
+        if not isinstance(today["usedTimes"], list):
+            raise ValueError
+        used = [time.fromisoformat(stamp) for stamp in today["usedTimes"]]
+        return now, [datetime.combine(now.date(), stamp, BEIJING).replace(microsecond=0) for stamp in used]
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise ReadUnavailable("站点日历缺少有效的今日日期或签到时刻。") from None
+
+
+def slot_for(moment, plans):
+    """按用户自定义窗口分配站点时刻，窗口之外沿用北京时间中午的分界。"""
+    for plan in plans:
+        if not plan["manual_at"] and job_time(plan, "window_start") <= moment <= job_time(plan, "window_end"):
+            return plan["slot"]
+    return "morning" if moment.hour < 12 else "evening"
+
+
+def conflict_time(slot, used, plans):
+    return next((stamp.strftime("%H:%M:%S") for stamp in used if slot_for(stamp, plans) == slot), None)
 
 
 class Checkin:
@@ -109,7 +143,8 @@ class Checkin:
         rows = [dict(row) for row in result]
         for row in rows:
             if row["state"] in {"draft", "scheduled"} and now >= job_time(row, "window_end") + SECOND:
-                row.update(state="missed", detail="签到窗口已结束。")
+                detail = "复查前签到窗口已结束，未提交。" if row["precheck_at"] else "签到窗口已结束。"
+                row.update(state="missed", detail=detail)
         return rows
 
     def publish(self):
@@ -220,7 +255,7 @@ class Checkin:
         if previous:
             self.db.execute(
                 """UPDATE plans SET day=?, window_start=?, window_end=?, chosen_at=?, max_cost=?,
-                   state='draft', detail='', revision=revision+1 WHERE id=?""",
+                   state='draft', detail='', precheck_count=0, precheck_at=NULL, revision=revision+1 WHERE id=?""",
                 (day, start_text, end_text, chosen, max_cost, plan_id),
             )
         else:
@@ -293,7 +328,8 @@ class Checkin:
                 chosen = pick_time(first, last, self.clock(), exclude=old)
                 try:
                     self.db.execute(
-                        """UPDATE plans SET chosen_at=?, revision=?, state=?, quoted_cost=NULL, detail='' WHERE id=?""",
+                        """UPDATE plans SET chosen_at=?, revision=?, state=?, quoted_cost=NULL, detail='',
+                           precheck_count=0, precheck_at=NULL WHERE id=?""",
                         (chosen.isoformat(), revision, "scheduled" if scheduled else "draft", plan_id),
                     )
                 except sqlite3.IntegrityError:
@@ -437,7 +473,7 @@ class Checkin:
             finished = [
                 dict(row)
                 for row in self.db.execute(
-                    f"""UPDATE plans SET archived=1 WHERE kind='normal' AND state='succeeded'
+                    f"""UPDATE plans SET archived=1 WHERE kind='normal' AND state IN ('succeeded','site_exists')
                     AND archived=0 AND {self.scope} RETURNING *""",
                     self.identity,
                 )
@@ -854,6 +890,45 @@ class Checkin:
             )
         self.publish()
 
+    def normal_plans(self, day, origin, account):
+        # 早签窗口可以在中午以后。保留已跳过的窗口，避免晚签把同一条站点记录算第二次。
+        # 新建窗口优先于旧的已跳过窗口。
+        return [dict(row) for row in self.db.execute(
+            f"""SELECT * FROM plans WHERE kind='normal' AND day=? AND {self.scope}
+                AND state IN ('scheduled','draft','succeeded','pending','held','site_exists')
+                ORDER BY state='site_exists',rowid DESC""", (day, origin, account)
+        )]
+
+    def defer_precheck(self, row, error):
+        """同一任务的旧版本在登记后失效。只允许推迟尚未写入请求的排程。"""
+        count = row["precheck_count"]
+        if count >= len(PRECHECK_DELAYS):
+            self.mark(row, "failed", f"站点复查次数已用尽，未提交签到。{error}")
+            return
+        delay = max(PRECHECK_DELAYS[count], error.retry_after)
+        now = self.clock()
+        when = now.replace(microsecond=0) + timedelta(seconds=delay + bool(now.microsecond))
+        if when > job_time(row, "window_end"):
+            self.mark(row, "missed", f"窗口内已来不及再次检查，未提交签到。{error}")
+            return
+        rev = row["revision"] + 1
+        note = f"将在 {when:%H:%M:%S} 第 {count + 1} 次复查，尚未提交。{error}"
+        try:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                changed = self.db.execute(
+                    """UPDATE plans SET precheck_at=?,precheck_count=?,revision=?,detail=?
+                       WHERE id=? AND revision=? AND state='scheduled' AND request_body IS NULL""",
+                    (when.isoformat(), count + 1, rev, note, row["id"], row["revision"]),
+                ).rowcount
+                if not changed:
+                    return
+                self.scheduler.register(row, rev, when)
+        except CheckinError as exc:
+            self.mark(row, "failed", f"复查登记失败，未提交签到。{exc}")
+            return
+        self.publish()
+
     def run_normal(self, plan_id, revision):
         """执行一次排程。plan_id 为标量编号，revision 为无量纲版本号，无返回值。"""
         # 登记任务与库写入有重叠时，等待登记事务完毕后再读已提交的版本。
@@ -866,11 +941,27 @@ class Checkin:
         if now >= job_time(row, "window_end") + SECOND:
             self.mark(row, "missed", "执行时签到窗口已结束。")
             return
-        if now < job_time(row, "chosen_at"):
+        if now < job_time(row, "precheck_at" if row["precheck_at"] else "chosen_at"):
             return
         try:
             api = self.checked_api(row)
+            server, used = calendar_today(api.calendar())
+            if server.date().isoformat() != row["day"]:
+                raise CheckinError("站点日期与计划不符，未提交签到。")
+            plans = self.normal_plans(row["day"], row["origin"], row["account_key"])
+            stamp = conflict_time(row["slot"], used, plans)
+            if stamp:
+                self.mark(row, "site_exists", f"站点 {stamp} 已成功或正在处理，本机未提交。请查看「站点历史」。")
+                return
+            if server > job_time(row, "window_end"):
+                self.mark(row, "missed", "站点时间已超过计划窗口，未提交签到。")
+                return
+            if server < job_time(row, "window_start"):
+                raise ReadUnavailable("站点时间尚未进入计划窗口。")
             price = api.quote(row["day"])
+        except ReadUnavailable as exc:
+            self.defer_precheck(row, exc)
+            return
         except CheckinError as exc:
             self.mark(row, "failed", str(exc))
             return
@@ -980,6 +1071,38 @@ class Checkin:
                     return "price_changed", detail, None, status
         return "failed", detail, None, status
 
+    def apply_receipt(self, plan_id, operation, account, result):
+        """同站点本人会话 GET 返回的单笔回执。即使过窗也可核对，未明确的结果始终保留。"""
+        if (not isinstance(result, dict) or type(result.get("pending")) is not bool
+                or type(result.get("succeeded")) is not bool or type(result.get("alreadyProcessed")) is not bool
+                or not str(result.get("fruitCost")).isdecimal()):
+            raise CheckinError("回执不完整，仍需核对原请求。")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.item(plan_id)
+            self.require_visible(row)
+            if (not account or row["account_key"] != account or row["origin"] != self.origin
+                    or row["state"] != "pending" or row["order_id"] or not row["request_body"]
+                    or not operation or json.loads(row["request_body"]).get("operationId") != operation):
+                raise CheckinError("账号或原请求已变化，请刷新后核对。")
+            if result["pending"]:
+                raise CheckinError("站点仍在处理，已保留原请求，请稍后核对。")
+            paid = int(result["fruitCost"])
+            if result["succeeded"]:
+                state, detail = "succeeded", "已按原操作编号查到成功回执。"
+            else:
+                state, detail, paid = "failed", "站点已确认本次未成功，请在站点历史和流水中核对。", None
+            self.db.execute(
+                """UPDATE plans SET state=?,detail=?,http_status=200,paid_cost=?,attempt_id=NULL
+                   WHERE id=?""", (state, detail, paid, plan_id),
+            )
+            if row["manual_at"]:
+                self.finish_immediate(row, state)
+        if row["manual_at"]:
+            self.clean_replaced(row, state)
+        self.publish()
+        return self.item(plan_id)
+
     def retry(self, plan_id):
         """按标量 plan_id 使用完全相同的原请求核对结果，返回一条计划记录。"""
         row = self.item(plan_id)
@@ -1000,41 +1123,15 @@ class Checkin:
         """为当前账号试算立即打卡。origin 为站点，include_balance 为是否读余额。返回含时间、果果费用和冲突计划的字典。"""
         api = self.api_factory(origin)
         account = self.bind(api)
-        calendar = api.calendar()
-        now = datetime.fromisoformat(calendar["serverNow"]).astimezone(BEIJING).replace(microsecond=0)
-        day = calendar["today"]
-        rows = self.db.execute(
-            f"""SELECT * FROM plans WHERE kind='normal' AND day=? AND {self.scope}
-                AND state IN ('scheduled','draft','succeeded','pending','held')""",
-            (day, *self.identity),
-        )
-        plans = [dict(row) for row in rows]
-        # 自定义早晚时段优先，时段外按北京时间中午划分。
-        slot = next(
-            (
-                r["slot"]
-                for r in plans
-                if not r["manual_at"] and job_time(r, "window_start") <= now <= job_time(r, "window_end")
-            ),
-            "morning" if now.hour < 12 else "evening",
-        )
-        existing = next((r for r in plans if r["slot"] == slot and r["state"] != "held"), None)
+        now, used = calendar_today(api.calendar())
+        day = now.date().isoformat()
+        plans = self.normal_plans(day, *self.identity)
+        slot = slot_for(now, plans)
+        existing = next((r for r in plans if r["slot"] == slot and r["state"] not in ("held", "site_exists")), None)
         if existing and existing["state"] in {"pending", "succeeded"}:
             raise CheckinError("这个时段已有成功或待核对的签到，请先查看记录。")
-        used = next((item["usedTimes"] for item in calendar["days"] if item["date"] == day), [])
-        for stamp in used:
-            moment = datetime.combine(now.date(), time.fromisoformat(stamp), BEIJING)
-            period = next(
-                (
-                    r["slot"]
-                    for r in plans
-                    if not r["manual_at"]
-                    and job_time(r, "window_start") <= moment <= job_time(r, "window_end")
-                ),
-                "morning" if moment.hour < 12 else "evening",
-            )
-            if period == slot:
-                raise CheckinError(f"站点已有 {stamp} 的成功或处理中记录，请先核对，避免重复打卡。")
+        if stamp := conflict_time(slot, used, plans):
+            raise CheckinError(f"站点已有 {stamp} 的成功或处理中记录，请先核对，避免重复打卡。")
         price = api.quote(day)
         balance = None
         if include_balance:
@@ -1142,7 +1239,7 @@ class Checkin:
         if state == "succeeded":
             resume = "cancelled"
             revision += 1
-        elif resume == "scheduled" and chosen <= self.clock():
+        elif resume == "scheduled" and job_time(old, "precheck_at" if old["precheck_at"] else "chosen_at") <= self.clock():
             # 暂挂期间系统可能已触发过一次，明确失败后重新登记尚未结束的时段。
             chosen = self.clock().replace(microsecond=0) + SECOND
             revision += 1

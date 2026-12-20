@@ -13,8 +13,12 @@ from ui.wallet import WalletPage
 class ApiContractTests(TestCase):
     def test_contract(self):
         contract = json.loads(Path(__file__).with_name("hola_api_contract.json").read_text(encoding="utf8"))
-        self.assertEqual(contract["version"], "2026-12-19")
+        self.assertEqual(contract["version"], "2026-12-20")
         routes = contract["routes"]
+        self.assertEqual(routes["GET /api/checkin/requests/{operationId}"][0], "cookie")
+        self.assertEqual(routes["GET /api/checkin/history"][0], "checkin")
+        self.assertIn("followingOnly", contract["farmFilters"]["/api/farm/neighbors"])
+        self.assertIn("category", contract["farmFilters"]["/api/farm/logs"])
         claim = "PUT /api/messaging/conversations/{id}/messages/{messageId}/red-packet/claim"
         self.assertEqual(routes[claim], ["cookie", "200:RedPacketClaimReceipt", "-"])
         self.assertEqual(routes["GET /api/session"][0], "cookie")
@@ -46,6 +50,9 @@ class ApiContractTests(TestCase):
                                           if code.startswith("2")), result)
         for name, expected in contract["required"].items():
             self.assertCountEqual(document["components"]["schemas"][name]["required"], expected)
+        for path, expected in contract["farmFilters"].items():
+            params = document["paths"][path]["get"]["parameters"]
+            self.assertCountEqual([p["name"] for p in params if p["in"] == "query" and not p["required"]], expected)
 
     def test_page_info(self):
         self.assertEqual(page_info(dict(totalCount="53", pageSize="10", page="6", totalPages="6"), 20, 19),

@@ -46,6 +46,170 @@ class DesktopTests(TestCase):
         self.root.update_idletasks()
         self.addCleanup(self.app.close)
 
+    def guide_setup(self):
+        self.app.origin = "https://example.invalid"
+        self.addCleanup(setattr, self.app, "origin", "")
+        token = self.enterContext(patch("ui.guides.token_for", return_value="current"))
+        requests = self.enterContext(patch.object(self.app, "read_async", side_effect=lambda *a, **kw: Future()))
+        return token, requests
+
+    def answer_guide(self, window, data):
+        future = window.future
+        future.set_result(data)
+        window.finish(future)
+        self.root.update_idletasks()
+        self.assertFalse(self.errors)
+
+    def test_atlas_and_badge_filters_are_local_and_clear_on_account_change(self):
+        from tests.test_guides import g, crops, badge_page
+        _, requests = self.guide_setup()
+        requests.assert_not_called()
+        win = self.app.open_guide("atlas")
+        self.assertEqual(requests.call_args.kwargs["view"], "atlas")
+        self.answer_guide(win, g.atlas(crops()))
+        win.state_filter.current(1)
+        win.draw()
+        self.assertEqual(len(win.rows), 2)
+        win.source.current(3)
+        win.draw()
+        self.assertEqual(win.rows[0]["name"], "星露果")
+        self.assertTrue(win.detail.cget("image"))
+        win.keyword.set("小麦")
+        self.assertFalse(win.rows)
+        self.assertFalse(win.detail.cget("image"))
+        self.assertIs(self.app.open_guide("atlas"), win)
+        self.assertEqual(requests.call_count, 1)
+        medals = self.app.open_guide("badges")
+        self.answer_guide(medals, g.badges(badge_page()))
+        self.assertIn("未公开", medals.tree.item("4","values"))
+        medals.mode.current(3)
+        medals.draw()
+        self.assertEqual([r["name"] for r in medals.rows], ["初遇","日复一日"])
+        medals.mode.current(4)
+        medals.draw()
+        self.assertIn("累计签到", medals.detail.cget("text"))
+        self.assertEqual(requests.call_count, 2)
+        self.app.reset_account()
+        self.assertFalse(win.winfo_exists())
+        self.assertFalse(medals.winfo_exists())
+        self.assertFalse(self.app.guides)
+        self.assertFalse(self.errors)
+
+    def test_fish_boards_drop_late_reads_and_drill_down(self):
+        from tests.test_guides import g, board, kings
+        token, requests = self.guide_setup()
+        win = self.app.open_guide("catches")
+        self.assertEqual(requests.call_args.kwargs["period"], "month")
+        old = win.future
+        old.set_running_or_notify_cancel()
+        win.switch("species")
+        self.assertEqual(win.periods, ("week", "all"))
+        win.finish(old)
+        self.assertIsNone(win.data)
+        self.answer_guide(win, g.species(kings(), "week", "weight"))
+        self.assertIn("并列 2 人", win.tree.item("0","values"))
+        self.assertIn("暂无纪录", win.tree.item("1","values"))
+        win.picker.current(1)
+        win.choose()
+        self.assertEqual(requests.call_args.kwargs["fish"], "crucian")
+        self.answer_guide(win, g.fishing_board(board(), "king", "week", "weight", "crucian", 1))
+        self.assertIn("暂未上榜", win.summary.cget("text"))
+        self.assertIn("青草岸", win.detail.cget("text"))
+        win.next.invoke()
+        self.assertEqual(requests.call_args.kwargs["page"], 2)
+        later = win.future
+        win.picker.current(0)
+        win.choose()
+        self.assertTrue(later.cancelled())
+        self.assertEqual(win.view, "species")
+        self.assertEqual(len(win.rows), 2)
+        win.switch("catches")
+        token.return_value = "switched"
+        win.finish(win.future)
+        self.assertFalse(win.winfo_exists())
+        self.assertFalse(self.errors)
+
+    def test_switch_from_king_to_catches_clears_species_and_uses_month(self):
+        from tests.test_guides import g, board, kings
+        _, requests = self.guide_setup()
+        win = self.app.open_guide("species")
+        self.answer_guide(win, g.species(kings(), "week", "weight"))
+        win.picker.current(1)
+        win.choose()
+        king = win.future
+        self.assertIs(self.app.open_guide("catches"), win)
+        self.assertTrue(king.cancelled())
+        self.assertIsNone(requests.call_args.kwargs["fish"])
+        self.assertEqual(requests.call_args.kwargs["period"], "month")
+        self.assertIsNone(win.album)
+        self.answer_guide(win, g.fishing_board(board("catches", period="month"),
+                                              "catches", "month", "weight", None, 1))
+        self.assertIn("渔获数量", win.summary.cget("text"))
+        self.assertNotIn("银鲫", win.summary.cget("text"))
+        self.assertIn("156 尾", win.tree.item("0", "values"))
+
+    def test_guide_missing_permission_does_not_block_another_window(self):
+        from tests.test_guides import g, crops
+        _, requests = self.guide_setup()
+        win = self.app.open_guide("badges")
+        win.future.set_exception(g.CheckinError("badges 权限不足"))
+        win.finish(win.future)
+        self.assertIn("badges", win.empty.cget("text"))
+        self.assertEqual(win.refresh_button.cget("state"), "normal")
+        farm = self.app.open_guide("atlas")
+        self.answer_guide(farm, g.atlas(crops()))
+        self.assertEqual(len(farm.rows), 4)
+        self.assertEqual(requests.call_count, 2)
+
+    def test_site_history_pages_select_and_ignore_late_account_change(self):
+        from core.api import history_page
+        from tests.test_checkin_history import history_item, page
+        with patch("ui.checkin_history.token_for", return_value="A") as token, patch.object(self.app, "read_async") as read:
+            self.app.origin = "https://example.invalid"
+            d.token_for.return_value = "A"
+            self.app.open_site_history()
+            win = self.app.site_history
+            self.assertEqual(read.call_args.kwargs["page"], 1)
+            items = [history_item(), history_item("second", "refunded")]
+            items.extend(history_item(str(i)) for i in range(3, 6))
+            win.finish(Mock(result=lambda: history_page(page(*items, total=6))))
+            self.root.update_idletasks()
+            self.assertEqual(len(win.tree.get_children()), 5)
+            win.tree.selection_set(win.tree.get_children()[1])
+            win.select()
+            self.assertIn("second", win.detail.cget("text"))
+            self.assertEqual(win.previous.cget("state"), "disabled")
+            win.entry.delete(0, "end")
+            win.entry.insert(0, "9")
+            win.jump()
+            self.assertEqual(read.call_count, 1)
+            win.entry.delete(0, "end")
+            win.entry.insert(0, "2")
+            win.jump()
+            self.assertEqual(read.call_args.kwargs["page"], 2)
+            win.finish(Mock(result=lambda: history_page(page(history_item("last"), current=2, total=6))))
+            self.assertEqual(win.next_page.cget("state"), "disabled")
+            win.load(1)
+            token.return_value = "B"
+            late = Mock()
+            win.finish(late)
+            late.result.assert_not_called()
+            self.assertFalse(win.winfo_exists())
+            self.assertFalse(self.errors)
+            self.app.origin = ""
+
+    def test_receipt_and_retry_are_separate_commands(self):
+        app = self.app
+        row = dict(id="test", kind="normal", state="pending", order_id=None)
+        with patch.object(app, "checked_rows", return_value=[row]), patch.object(app.messaging,"check_receipt") as find:
+            app.retry()
+            find.assert_called_once_with(row)
+            app.invoke.assert_not_called()
+            row["order_id"] = "batch"
+            app.retry()
+            app.invoke.assert_called_once_with("poll-makeup", order_ids=["batch"])
+            app.dialog.askyesno.assert_not_called()
+
     def test_theme_switch_recolors_live_widgets_preserving_input_and_chat(self):
         app = self.app
         original = app.makeup_fields["morning"][0]
@@ -399,6 +563,20 @@ class DesktopTests(TestCase):
                 panel.dispatch(dict(id="5", action="notificationSettings", args={"values":NOTIFICATION_DEFAULTS}))
             self.assertIn("保存", panel.view.send.call_args.kwargs["value"]["error"])
             self.assertEqual(panel.alerts.settings, values)
+
+    def test_channel_changes_require_foreground_and_never_write_local_settings(self):
+        panel = self.app.messaging
+        panel.view = Mock()
+        event = dict(id="a", action="channelMute", args={"channel":"farm", "body":{"muted":True}})
+        with patch.object(panel, "submit") as submit, patch("core.notifications.set_option") as save:
+            panel.active = False
+            panel.dispatch(event)
+            submit.assert_not_called()
+            self.assertIn("前台", panel.view.send.call_args.kwargs["value"]["error"])
+            panel.active = True
+            panel.dispatch(event)
+            submit.assert_called_once_with(panel.account,"channelMute",event["args"],"a")
+            save.assert_not_called()
 
     def test_late_inbox_cannot_replay_alert_and_reset_drops_pending(self):
         app, panel = self.app, self.app.messaging
@@ -956,6 +1134,86 @@ class DesktopTests(TestCase):
                 app.finish_profile(future)
                 self.assertFalse(card.profile)
                 self.assertEqual(card.art_key[-2:], ("", ""))
+        self.assertFalse(self.errors)
+
+    def test_farm_details_tabs_are_local_and_clear_on_account_reset(self):
+        from collections import Counter
+        from time import time
+        from core.farm import order_plan
+        from core.farm_journal import day_of
+        from tests.test_farm_journal import observed
+        farm, data = self.app.farm, example()
+        farm.target = ("orders", 1, None)
+        data["allocation"] = order_plan(data["snapshot"], data["board"], {})
+        farm.render("farm-view", data)
+        stats = Counter(GET=8, POST=2, 出售收入=20, 购种支出=2, 订单货款=7)
+        record = dict(at=time(), rows=[observed(), observed(own=True, owner="自家")], reads=2, writes=0,
+                      kind="定时巡查", plan=None, status="完成", id=3)
+        sample = dict(day=day_of(time()), fields={}, rounds=[record], stats=stats, error="", more=False)
+        self.app.invoke.reset_mock()
+        with patch("ui.farm_details.journal_data", return_value=sample), \
+                patch("ui.farm_details.load_farm_settings", return_value=dict(active=None, accounts={})):
+            patrol = farm.show_run_status()
+            self.assertIs(farm.show_run_status(), patrol)
+            self.assertFalse(patrol.tree.get_children())
+            patrol.switch("runs")
+            self.assertEqual(len(patrol.tree.get_children()), 2)
+            patrol.filter.current(2)
+            patrol.select_run()
+            self.assertEqual(len(patrol.tree.get_children()), 1)
+            self.assertIn("小禾", patrol.note.cget("text"))
+            patrol.switch("stats")
+            self.assertIn("+25 果果", patrol.summary.cget("text"))
+            self.assertIn("10 次", patrol.summary.cget("text"))
+            patrol.reload()
+            plan = farm.open_allocation()
+            self.assertEqual(len(plan.tree.get_children()), len(data["snapshot"]["plots"]))
+            self.root.update_idletasks()
+            self.app.invoke.assert_not_called()
+            farm.clear()
+            self.assertFalse(patrol.winfo_exists())
+            self.assertFalse(plan.winfo_exists())
+            self.assertFalse(self.errors)
+
+    def test_neighbor_and_log_filters_keep_pagination_separate_from_automation(self):
+        farm = self.app.farm
+        data = example()
+        data["page"] = dict(page=1, total=0, items=[])
+        farm.target = ("neighbors", 1, None)
+        farm.render("farm-view", data)
+        farm.search.set("  小田 ")
+        farm.toggle_following()
+        self.app.invoke.assert_called_with("farm-view", section="neighbors", search="小田",
+                                           page=1, owner=None, following=True)
+        farm.go("neighbors", 2)
+        self.assertTrue(self.app.invoke.call_args.kwargs["following"])
+        farm.go("neighbors", 2, "another")
+        self.assertNotIn("following", self.app.invoke.call_args.kwargs)
+        farm.filter_logs("guard")
+        self.assertEqual(self.app.invoke.call_args.kwargs["category"], "guard")
+        self.assertNotIn("following", self.app.invoke.call_args.kwargs)
+        farm.go("logs", 2)
+        self.assertEqual(self.app.invoke.call_args.kwargs["category"], "guard")
+        farm.go("breeding_logs")
+        self.assertNotIn("category", self.app.invoke.call_args.kwargs)
+        self.assertFalse(data["config"]["steal"])
+        farm.clear()
+        self.assertFalse(farm.following)
+        self.assertEqual(farm.log_category, "all")
+
+    def test_farm_original_images_keep_rows_and_selection(self):
+        data = breeding_example()
+        farm = self.app.farm
+        data["page"] = dict(page=1, total=1, items=data["board"]["items"])
+        for item in (*data["produce"], *data["seeds"], *data["board"]["items"][0]["items"]):
+            item["crop"] = data["snapshot"]["rules"]["crops"][1]
+        for section in ("plant", "inventory", "shop", "orders", "history", "breeding"):
+            farm.target = (section, 1, None)
+            farm.render("farm-view", data)
+            self.assertTrue(farm.tree.item("0", "image"))
+            self.assertIn("0", farm.tree.photos)
+            farm.tree.selection_set("0")
+            self.assertIs(farm.pick(), farm.records["0"])
         self.assertFalse(self.errors)
 
     def test_farm_settings_fill_requires_crop(self):

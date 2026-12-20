@@ -24,12 +24,18 @@ class LeaderboardTests(TestCase):
         self.assertEqual(len(BOARDS), 10)
         for board in BOARDS:
             self.assertEqual("week" in periods(board), board != "fruit")
-            self.assertEqual("month" in periods(board), board not in {"fruit", "fishing-catches"})
-        for board, period, page in (("unknown", "week", 1), ("fruit", "week", 1), ("fishing-catches", "month", 1),
+            self.assertEqual("month" in periods(board), board != "fruit")
+        for board, period, page in (("unknown", "week", 1), ("fruit", "week", 1), ("fishing-catches", "year", 1),
                                     ("snake", "all", 0)):
             with self.assertRaises(CheckinError):
                 read_board(self.origin, board, period, page)
         self.request.assert_not_called()
+
+    def test_catches_month_uses_fishing_only(self):
+        with patch("core.leaderboards.read_guide", return_value={"items": []}) as reader:
+            self.assertEqual(read_board(self.origin, "fishing-catches", "month", 2, account="key"), {"items": []})
+            reader.assert_called_once_with(self.origin, "key", "catches", period="month", page=2)
+            self.factory.assert_not_called()
 
     def test_tied_ranks_server_paging_and_monthly_rewards(self):
         self.request.return_value = (200, sample())

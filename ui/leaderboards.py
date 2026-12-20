@@ -7,7 +7,7 @@ from functools import partial
 from PIL import ImageTk
 
 from core.leaderboards import BOARDS, PERIODS, periods, read_board
-from core.settings import CheckinError, token_for
+from core.settings import CheckinError, identity_key, token_for
 from ui.account_card import avatar_art
 from ui.dpi import on_scale, px
 from ui.theme import Action, label, panel, table, palette
@@ -34,6 +34,8 @@ class Leaderboards:
             self.options[key] = b
         self.refresh = Action(bar, "刷新", self.open)
         self.refresh.pack(side="right")
+        self.kings = Action(bar, "鱼王榜", lambda: app.open_guide("species"))
+        self.kings.pack(side="right", padx=px(8))
         self.personal = label(top, size=16, color=palette.GREEN, bold=True)
         self.personal.pack(fill="x", pady=(px(12), 0))
         box = panel(parent, 12)
@@ -100,13 +102,17 @@ class Leaderboards:
 
     def load(self, page):
         self.clear()
-        if not self.app.origin or not token_for(self.app.origin):
+        origin = self.app.origin
+        token = token_for(origin) if origin else ""
+        if not token:
+            if self.board == "fishing-catches" and self.period == "month":
+                self.empty.configure(text="请先设置站点和具备 fishing 读取权限的令牌。")
             return
         self.page = page
         self.empty.configure(text="正在读取排行榜…")
         self.refresh.state(["disabled"])
-        self.future = self.app.read_async(read_board, self.finish, origin=self.app.origin, board=self.board,
-                                          period=self.period, page=page)
+        self.future = self.app.read_async(read_board, self.finish, origin=origin, board=self.board,
+                                          period=self.period, page=page, account=identity_key(origin, token))
 
     def finish(self, future):
         if future is not self.future:

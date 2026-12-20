@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest import TestCase
 from uuid import UUID
 from unittest.mock import Mock, patch
+from hola_sdk import HolaClient
 
 from core import messaging as m
 from core.api import HolaApi
@@ -125,10 +126,87 @@ class MessagingTests(TestCase):
         self.api.request_json.return_value = 204, None
         args = {"c":"room", "m":"msg", "body":{"operationId":"e"*32}}
         for op, (_, _, kind) in m.ROUTES.items():
-            if kind is bool:
+            if kind is bool and op not in m.CHANNEL_FIELDS:
                 self.assertIs(m.perform(self.api, op, args), True)
         with self.assertRaises(CheckinError):
             m.perform(self.api, "send", args)
+
+    def test_channel_routes_require_explicit_targets_and_empty_receipts(self):
+        cases = (
+            ("channelMute", "farm", {"muted": False}, "farm/muted"),
+            ("channelTopic", "fishing", {"enabled": True}, "fishing/topics/full"),
+            ("channelRead", "system", {"throughId": " AbC "}, "system/read"),
+            ("walletDelivery", "wallet", {"delivery": "income"}, "wallet/delivery"),
+            ("walletThreshold", "wallet", {"threshold": 0}, "wallet/threshold"),
+        )
+        self.assertEqual({c[0] for c in cases}, set(m.CHANNEL_FIELDS))
+        for action, channel, body, endpoint in cases:
+            with self.subTest(action=action):
+                args = dict(channel=channel, body=body)
+                if action == "channelTopic":
+                    args["topic"] = "full"
+                self.api.request_json.reset_mock()
+                self.api.request_json.return_value = 204, None
+                self.assertTrue(m.perform(self.api, action, args))
+                self.api.request_json.assert_called_once_with(
+                    "PUT", "/api/messaging/notifications/channels/" + endpoint,
+                    query=None, body=json.dumps(body, separators=(",", ":")))
+                for status, result in ((403, None), (200, True), (204, {})):
+                    self.api.request_json.return_value = status, result
+                    with self.assertRaisesRegex(CheckinError, "notice" if status == 403 else "回执"):
+                        m.perform(self.api, action, args)
+
+    def test_notice_writes_match_official_sdk_without_network(self):
+        self.api.request_json.return_value = 204, None
+        with HolaClient(base_url=self.api.origin, token=self.api.token) as client, \
+                patch.object(HolaClient, "_request") as send:
+            sdk = client.notifications
+            for action, args, invoke in (
+                ("channelMute", dict(channel="farm", body={"muted": True}),
+                 lambda: sdk.set_muted("farm", muted=True)),
+                ("channelTopic", dict(channel="farm", topic="badges", body={"enabled": False}),
+                 lambda: sdk.set_topic("farm", "badges", enabled=False)),
+                ("channelRead", dict(channel="feedback", body={"throughId": "aB99"}),
+                 lambda: sdk.mark_channel_read("feedback", through_id="aB99")),
+                ("walletDelivery", dict(channel="wallet", body={"delivery": "none"}),
+                 lambda: sdk.set_wallet_delivery(delivery="none")),
+                ("walletThreshold", dict(channel="wallet", body={"threshold": 2147483647}),
+                 lambda: sdk.set_wallet_threshold(threshold=2147483647)),
+            ):
+                with self.subTest(action=action):
+                    send.reset_mock()
+                    invoke()
+                    send.assert_called_once()
+                    m.perform(self.api, action, args)
+                    actual = self.api.request_json.call_args
+                    self.assertEqual(actual.args, send.call_args.args)
+                    self.assertEqual(json.loads(actual.kwargs["body"]), send.call_args.kwargs["body"])
+                    self.assertEqual(send.call_args.kwargs["statuses"], (204,))
+
+    def test_channel_rejects_invalid_or_ambiguous_writes(self):
+        for action, args in (
+            ("channelMute", dict(channel="system", body={"muted": False})),
+            ("channelMute", dict(channel="farm", body={"muted": 1})),
+            ("channelMute", dict(channel="farm", body={"muted": True, "enabled": False})),
+            ("channelTopic", dict(channel="../system", topic="x", body={"enabled": True})),
+            ("channelTopic", dict(channel="farm", topic="%2f", body={"enabled": True})),
+            ("channelTopic", dict(channel="farm", topic="maturity", body={"enabled": "false"})),
+            ("channelTopic", dict(channel="wallet", topic="x", body={"enabled": True})),
+            ("walletDelivery", dict(channel="wallet", body={"delivery": "ALL"})),
+            ("walletThreshold", dict(channel="farm", body={"threshold": 1})),
+            *(("channelRead", dict(channel="farm", body={"throughId": v})) for v in ("", "x"*33, None, 5)),
+            *(("walletThreshold", dict(channel="wallet", body={"threshold": v}))
+              for v in (-1, 2147483648, 1.1, False, "5")),
+        ):
+            with self.subTest(action=action, args=args), self.assertRaises(CheckinError):
+                m.perform(self.api, action, args)
+        self.api.request_json.assert_not_called()
+
+    def test_channel_timeout_does_not_replay_write(self):
+        self.api.request_json.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            m.perform(self.api, "channelMute", dict(channel="farm", body={"muted": True}))
+        self.api.request_json.assert_called_once()
 
     def test_checkout_matches_uuid_and_forbids_zero(self):
         valid = "a"*32

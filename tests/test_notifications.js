@@ -13,7 +13,7 @@ function fixture() {
     const node=()=>({setAttribute(key,value){if(key==='aria-label')inputs[value]=this;}});
     const context=vm.createContext({
         session:{active:true}, dialogToken:1, modal:node, div:node, span:node, icon:node, el:node,
-        btn:(label,fn)=>inputs['试听']={click:fn},
+        btn:(label,fn)=>{const button={...node(),click:fn};if(Array.isArray(label))inputs['试听']=button;return button;},
         requireThat:assert.ok, fail:e=>errors.push(e.message),
         api:async(action,args={})=>{
             calls.push(action);

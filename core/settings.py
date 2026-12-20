@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 SCRIPT = Path(__file__).resolve().parents[1] / "hola_checkin.py"
 APP_NAME = "Hola"
-APP_VERSION = "1.5.5"
+APP_VERSION = "1.5.9"
 GITHUB_REPO = "LouistinSnow/HolaCheckin"
 GITHUB_URL = f"https://github.com/{GITHUB_REPO}"
 FROZEN = getattr(sys, "frozen", False)
@@ -61,6 +61,7 @@ FISHING_COMMANDS = {
 STATUS = {
     "draft": "草稿",
     "scheduled": "已排程",
+    "site_exists": "站点已有签到",
     "quoted": "待确认",
     "approved": "已确认",
     "price_changed": "费用变化",
@@ -78,6 +79,14 @@ ACTIVE_MAKEUP_RETRY = """(state IN ('quoted','approved','pending','succeeded')
 
 class CheckinError(Exception):
     """可向用户显示的应用错误。"""
+
+
+class ReadUnavailable(CheckinError):
+    """尚未提交时，允许在原窗口内重新检查的临时读取错误。"""
+
+    def __init__(self, message, retry_after=0):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class FarmRateLimited(CheckinError):

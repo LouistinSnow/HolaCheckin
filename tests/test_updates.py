@@ -6,6 +6,7 @@ import json
 import os
 import ssl
 import subprocess
+import sys
 import base64
 import unittest
 from pathlib import Path
@@ -69,26 +70,36 @@ class UpdateTests(TestCase):
 
     @unittest.skipUnless(os.name == "nt", "仅适用于 Windows")
     def test_swap_and_rollback(self):
-        """在隔离目录执行正式替换脚本，仅模拟进程退出和启动回执。无输入，无返回值。"""
-        # 文件只含示例字节，绝不启动任何待更新程序。
+        """用本机 Python 作为子进程，实际检查工作目录、启动信号和失败回退。"""
+        probe = self.target.parent / "probe.py"
+        probe.write_text("""
+from pathlib import Path
+import os
+with Path('observed').open('ab') as report:
+    report.write(Path('HolaCheckin.exe').read_bytes())
+if os.environ.get('HOLA_UPDATE_FAILED') == '1':
+    raise SystemExit()
+folder, token = os.environ['HOLA_RESTART_ID'].split('|')
+if os.environ['TEST_READY'] == '1':
+    (Path(folder) / ('ready-' + token)).touch()
+""", encoding="utf-8")
         for success in (True, False):
             with self.subTest(success=success):
+                observed = self.target.parent / "observed"
+                observed.write_bytes(b"")
                 self.target.write_bytes(b"old")
                 path = self.target.parent / ("更新 ' 成功" if success else "更新回退")
                 path.mkdir()
                 (path / r.EXE_NAME).write_bytes(b"new")
-                fake = """
-function Wait-Process { param($Id,$ErrorAction) }
-function Start-Process {
-    param($FilePath,$WorkingDirectory,[switch]$PassThru)
-    if ($PassThru) {
-        if ($mockReady) { [IO.File]::WriteAllText($ready,'ok') }
-        return [PSCustomObject]@{HasExited=$true}
-    }
-}
-"""
-                script = fake + ("$mockReady=$true\n" if success else "$mockReady=$false\n")
-                script += r.install_script(self.target, path, sha256(b"new").hexdigest())
+                script = r.install_script(self.target, path, sha256(b"new").hexdigest())
+                # 不等待测试进程自身。两个可执行文件均为示例字节，只运行受控探针。
+                script = script.replace(f"Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue",
+                                        f"$env:TEST_READY='{int(success)}'")
+                script = script.replace("    $start.WorkingDirectory =",
+                                        f"    $start.FileName = {r.ps_literal(sys.executable)}\n"
+                                        "    $start.Arguments = '-I -S -B probe.py'\n    $start.WorkingDirectory =")
+                script = script.replace("[void](Start-HolaCheckinApplication)",
+                                        "[void](Start-HolaCheckinApplication).WaitForExit(10000)")
                 encoded = base64.b64encode(script.encode("utf-16-le")).decode()
                 result = subprocess.run(
                     ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
@@ -98,6 +109,7 @@ function Start-Process {
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.target.read_bytes(), b"new" if success else b"old")
+                self.assertEqual(observed.read_bytes(), b"new" if success else b"newold")
                 self.assertFalse(path.exists())
 
     def test_release_metadata(self):

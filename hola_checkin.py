@@ -107,6 +107,17 @@ def main(argv=None):
     # pythonw / windowed 环境没有标准错误流，第三方控件仍可能输出字体回退提示。
     if sys.stderr is None:
         sys.stderr = io.StringIO()
+    if argv == ["--self-test", "--checkin-read"]:
+        # 仅显式指定时使用已保存的个人令牌。两次 GET，不打开计划库或输出个人数据。
+        from core.checkin import calendar_today
+
+        try:
+            api = HolaApi(origin_setting())
+            calendar_today(api.calendar())
+            api.history()
+        except (CheckinError, OSError, ValueError):
+            return 1
+        return 0
     if argv == ["--self-test", "--check-updates"]:
         # 仅显式启用时从成品 EXE 验证公开发布信息，不启动桌面、安装更新或访问账户。
         from core.releases import release_info
@@ -139,6 +150,7 @@ def main(argv=None):
         from core.settings import GUIDE_PATH, ICON_PATH
         from ui.webhost import HERE, host_path
         from ui.account_card import SKINS, WALLET, designs, resource
+        from ui.atlas_art import CROPS, FISH, thumbnail
 
         github_tls_context()  # 在打包时就发现证书资源遗漏或损坏。
         with closing(open_db(":memory:")) as db:
@@ -164,6 +176,8 @@ def main(argv=None):
                    "appearance.js", "skins/artwork.js", "skins/bubbles.css", "skins/cards.css", "skins/portraits.css"))]
         colors, faces, portraits = designs()
         if not colors or not faces or not portraits:
+            return 2
+        if any(not thumbnail(sprite, 48, 36).getbbox() for sprite in (*CROPS.values(), *FISH.values())):
             return 2
         assets.extend(WALLET / (key + ".webp") for key in colors)
         # 校验单文件包中是否包含 WebP 解码器和各类装扮。

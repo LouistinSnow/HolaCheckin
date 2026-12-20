@@ -10,7 +10,7 @@ from ui.account_card import AccountCard
 from ui.dialogs import CalendarDialog
 from ui.dpi import font, on_scale, px
 from ui.scenery import PageBanner
-from ui.theme import label, row_hover, palette
+from ui.theme import Action, label, row_hover, palette
 
 
 def read_profile(origin):
@@ -60,6 +60,10 @@ class WalletPage:
             border_width=0, fg_color=palette.MINT, text_color=palette.GREEN, hover_color=palette.MINT_HOVER
         )
         self.refresh_account_button.pack(side="left", padx=(10, 0))
+        self.badges_button = Action(actions, "我的勋章", lambda: self.open_guide("badges"))
+        self.badges_button.configure(border_width=0, fg_color=palette.MINT, text_color=palette.GREEN,
+                                     hover_color=palette.MINT_HOVER)
+        self.badges_button.pack(side="left", padx=(10, 0))
 
         label(parent, "收支流水", 17, palette.INK, True).pack(anchor="w", pady=(px(15), px(8)))
         filters = self.ttk.Frame(parent)

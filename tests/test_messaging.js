@@ -11,6 +11,7 @@ function chatContext(api) {
     let serial=0;
     const ctx=vm.createContext({session,api,port:{postMessage(){}},nonce:()=>String(++serial).padStart(32,'0'),
         requireThat:assert.ok,$:()=>null,bindTabs(){},notify(){}});
+    vm.runInContext(source('messages/notifications.js'),ctx);
     vm.runInContext(source('messages/chat.js'),ctx);
     return ctx;
 }

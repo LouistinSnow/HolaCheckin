@@ -86,6 +86,8 @@ class Arrival:
         target = dict(chat=self.chat, at=self.at, mention=self.mention)
         if self.notice_id:
             target["noticeId"] = self.notice_id
+        if self.channel:
+            target["channel"] = self.channel
         return target
 
 
@@ -96,6 +98,7 @@ class InboxChanges:
         self.previous = None
         self.unread = {}
         self.sequences = {}
+        self.muted_channels = set()
 
     def update(self, data):
         current, unread, arrivals, sequences = {}, {}, [], {}
@@ -121,14 +124,18 @@ class InboxChanges:
         channels = data.get("notificationChannels")
         if channels is None:
             channels = [dict(id=None, unread=data.get("unreadNotifications"), latest=data.get("latestNotification"))]
+        muted_channels = set()
         for channel in channels:
             name = channel.get("id")
             key = ("channel", name) if name else None
             notice = channel.get("latest") or {}
             count = int(channel.get("unread") or 0)
             current[key] = count, notice.get("id")
-            unread[key] = 0 if channel.get("muted") else count
-            if self.previous is None or not unread[key]:
+            if channel.get("muted"):
+                muted_channels.add(key)
+            unread[key] = 0 if key in muted_channels else count
+            # 后台用轻量未读接口时，免打扰期间收到的记录可能直到解除时才同步。
+            if self.previous is None or not unread[key] or key in self.muted_channels:
                 continue
             old, previous_id = self.previous.get(key, (0, None))
             delta = count - old
@@ -138,4 +145,5 @@ class InboxChanges:
                 arrivals.append(Arrival(None, notice.get("createdAt") or "", notice.get("title") or "系统通知",
                                         notice.get("excerpt"), delta, channel=name, notice_id=notice.get("id")))
         self.previous, self.unread, self.sequences = current, unread, sequences
+        self.muted_channels = muted_channels
         return arrivals

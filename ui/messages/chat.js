@@ -1,6 +1,6 @@
 'use strict';
 let current=null, term='', draftInput, replyBox, quote=null, opened=0, chatLoading=false;
-let syncing=false, syncAgain=false, lastRead=0, bottomId='', readTimer, watchTimer, noticeError='', tick=0;
+let syncing=null, queuedInbox=null, lastRead=0, bottomId='', readTimer, watchTimer, noticeError='', tick=0;
 const drafts=new Map(), mentionRead=new Set();
 const self = id => Boolean(id && session.me && id===session.me.userId);
 const group = c => +c.kind===1;
@@ -374,23 +374,29 @@ async function sendText(c) {
     editor.focus();
 }
 
-async function syncInbox() {
-    if(!session.active)return;
-    if(syncing) {syncAgain=true;return;}
-    syncing=true;
+function syncInbox() {
+    if(!session.active)return Promise.resolve();
+    // 写入后的核对必须等待下一次读取，不能使用写入前已经发出的请求。
+    if(syncing) {
+        if(!queuedInbox) queuedInbox=syncing.then(()=>{
+            queuedInbox=null;
+            return syncInbox();
+        });
+        return queuedInbox;
+    }
+    syncing=fetchInbox().finally(()=>{syncing=null;});
+    return syncing;
+}
+async function fetchInbox() {
     try {
         const data=await api('inbox',{query:{take:200}});
         const changed=noticeError || JSON.stringify(data.conversations)!==JSON.stringify(session.chats);
         session.chats=data.conversations;
-        const included=Array.isArray(data.notificationChannels)?
-            data.notificationChannels.reduce((sum,n)=>sum+(n.muted?0:+n.unread),0):+data.unreadNotifications;
-        if (session.badges!==+data.unread || session.notices!==+data.unreadNotifications || session.includedNotices!==included) {
-            session.badges=+data.unread;session.notices=+data.unreadNotifications;session.includedNotices=included;
-            bindTabs();
-        }
+        updateNoticeSummary(data);
         noticeError='';
         if(changed)drawList();
         if(current && same(current))await syncRecalls(current,session.chats.find(row=>row.id===current.id));
+        return data;
     } catch(err) {
         if(err.retryAfter)session.resumeAt=Date.now()+1000*err.retryAfter;
         if(!noticeError) {
@@ -398,9 +404,6 @@ async function syncInbox() {
             if(session.section==='chat') notify(err.message);
             drawList();
         }
-    } finally {
-        syncing=false;
-        if(syncAgain) {syncAgain=false;syncInbox();}
     }
 }
 async function resume() {

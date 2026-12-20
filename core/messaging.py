@@ -8,6 +8,11 @@ from core.settings import CheckinError, identity_key, origin_setting
 
 CONV = "conversations/{c}"
 MSG = CONV + "/messages/{m}"
+CHANNELS = "notifications/channels/"
+CHANNEL_FIELDS = {
+    "channelMute": "muted", "channelTopic": "enabled", "channelRead": "throughId",
+    "walletDelivery": "delivery", "walletThreshold": "threshold",
+}
 # 方法、资源、解析后回执类型。只有声明为 bool 的操作接受 204。
 ROUTES = {
     "inbox": ("GET", "inbox", dict),
@@ -37,6 +42,11 @@ ROUTES = {
     "notices": ("GET", "notifications", list),
     "readAll": ("PUT", "notifications/read", bool),
     "readOne": ("PUT", "notifications/{m}/read", bool),
+    "channelMute": ("PUT", CHANNELS + "{channel}/muted", bool),
+    "channelTopic": ("PUT", CHANNELS + "{channel}/topics/{topic}", bool),
+    "channelRead": ("PUT", CHANNELS + "{channel}/read", bool),
+    "walletDelivery": ("PUT", CHANNELS + "wallet/delivery", bool),
+    "walletThreshold": ("PUT", CHANNELS + "wallet/threshold", bool),
     "skins": ("GET", "bubble-skins", dict),
     "equip": ("PUT", "bubble-skins/equipped", dict),
     "shop": ("GET", "skin-shop", dict),
@@ -67,7 +77,7 @@ def profile_path(op, args):
 def module_for(op):
     if op in ("skins", "equip", "shop", "checkout", "history"):
         return "shop"
-    if op in ("notices", "readAll", "readOne"):
+    if op in ("notices", "readAll", "readOne") or op in CHANNEL_FIELDS:
         return "notice"
     return {"me": "profile", "catches": "fishing"}.get(op, "chat")
 
@@ -100,11 +110,37 @@ def packet_request(op, args):
     return dict(path=path + "/cards", body=body)
 
 
+def validate_channel_write(op, args):
+    """只接受对应接口的单个目标字段。保留站点标识和已读边界的原始大小写。"""
+    field = CHANNEL_FIELDS[op]
+    body, channel = args.get("body"), args.get("channel")
+    if not isinstance(body, dict) or set(body) != {field} or args.get("query"):
+        raise CheckinError("请一次修改一项频道设置。")
+    value = body[field]
+    if channel == "system" and op != "channelRead":
+        raise CheckinError("系统通知始终接收，不能设置免打扰。")
+    if op in ("walletDelivery", "walletThreshold") and channel != "wallet":
+        raise CheckinError("收支范围和金额门槛仅用于钱包频道。")
+    if op == "channelTopic" and channel == "wallet":
+        raise CheckinError("请在钱包频道设置收支范围。")
+    if field in ("muted", "enabled") and type(value) is not bool:
+        raise CheckinError("频道开关必须为布尔值。")
+    if field == "delivery" and value not in ("expense", "income", "all", "none"):
+        raise CheckinError("请选择有效的钱包收支范围。")
+    if field == "threshold" and (type(value) is not int or not 0 <= value <= 2147483647):
+        raise CheckinError("钱包门槛须为 0 至 2147483647 的整数。")
+    if field == "throughId" and (not isinstance(value, str) or not 1 <= len(value) <= 32):
+        raise CheckinError("请先查看本频道要标为已读的通知。")
+
+
 def perform(api, op, args):
     if op not in ROUTES:
         raise CheckinError("个人令牌不支持此操作。")
     method, template, expected = ROUTES[op]
-    path = template.format(**{key: segment(args.get(key)) for key in ("c", "m") if "{"+key+"}" in template})
+    if op in CHANNEL_FIELDS:
+        validate_channel_write(op, args)
+    path = template.format(**{key: segment(args.get(key)) for key in ("c", "m", "channel", "topic")
+                              if "{"+key+"}" in template})
     if not path.startswith("/"):
         path = "/api/messaging/" + path
     body = args.get("body")
@@ -119,6 +155,8 @@ def perform(api, op, args):
     info = result if isinstance(result, dict) else None
     if status == 204 and expected is bool and result is None:
         return True
+    if op in CHANNEL_FIELDS and 200 <= status < 300:
+        raise CheckinError("站点未返回预期的频道回执，请刷新核对。")
     if status != 200 or (info and (info.get("succeeded") is False or info.get("error"))):
         if status in (401, 403):
             raise CheckinError(f"请检查令牌的 {module_for(op)} 权限或当前账号的访问范围。")

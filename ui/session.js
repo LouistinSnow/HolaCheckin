@@ -13,7 +13,8 @@ async ({key, origin, path, expected, packet, body}) => {
             return send(packet ? {status:401} : {user:null});
         }
         if(!packet) {
-            if(path && !path.startsWith('/api/profiles/')) throw 400;
+            const receipt = /^\/api\/checkin\/requests\/[a-zA-Z0-9_-]{1,120}$/.test(path);
+            if(path && !path.startsWith('/api/profiles/') && !receipt) throw 400;
             return send({user:expected, data:path ? await read(path) : true});
         }
         const claim = /^\/api\/messaging\/conversations\/[\w-]+\/messages\/[\w-]+\/red-packet\/claim$/.test(path);

@@ -59,7 +59,8 @@ class CheckinTests(unittest.TestCase):
         self.day = "2026-12-12"
         self.now = datetime(2026, 12, 12, 8, 10, tzinfo=BEIJING)
         self.api.calendar.return_value = dict(
-            serverNow=self.now.isoformat(), today=self.day, days=[], dailyLimit=2, packingFees=[0, 0, 1]
+            serverNow=self.now.isoformat(), today=self.day, days=[dict(date=self.day, usedTimes=[])],
+            dailyLimit=2, packingFees=[0, 0, 1]
         )
         self.api.request.return_value = (200, dict(succeeded=True, fruitCost=3))
         self.db = open_db(":memory:")
@@ -288,7 +289,7 @@ class CheckinTests(unittest.TestCase):
 
     def test_db_index(self):
         """检查数据库迁移创建新版唯一索引。无输入，无返回值。"""
-        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], 6)
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], 7)
         self.plan()
         with self.assertRaises(sqlite3.IntegrityError):
             self.db.execute("UPDATE plans SET slot='morning'")
@@ -315,6 +316,7 @@ class CheckinTests(unittest.TestCase):
         early, _ = self.plan()
         quote = self.service.immediate_quote(self.site)
         self.now = datetime.fromisoformat(early["chosen_at"])
+        self.api.calendar.return_value["serverNow"] = self.now.isoformat()
         self.service.run_normal(early["id"], early["revision"])
         with self.assertRaises(CheckinError):
             self.service.immediate(quote)

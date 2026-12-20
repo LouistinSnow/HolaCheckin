@@ -1,6 +1,8 @@
 """农场、订单、仓库和邻居操作全部使用模拟数据。"""
 
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import json
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -138,6 +140,8 @@ def breeding_example():
 class FarmTests(TestCase):
     def setUp(self):
         """无输入。建立模拟客户端、账号和收成，无返回值。"""
+        work = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch("core.farm_journal.HISTORY_PATH", Path(work) / "test.sqlite3"))
         self.data = example()
         self.api = Mock(origin="https://example.invalid", token="test")
         self.api.request.return_value = 200, self.data["snapshot"]

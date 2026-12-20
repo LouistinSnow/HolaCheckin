@@ -45,6 +45,8 @@ from core.operations import operate
 from core.timing import job_time, can_cancel_plan, can_retry_makeup, can_redraw, result_text
 from core.releases import acknowledge_install
 from ui.dialogs import CalendarDialog, TimeWindowDialog
+from ui.checkin_history import SiteHistory
+from ui.guides import AtlasWindow, BadgeWindow, FishingBoards
 from ui.dpi import font, on_scale, px, resize_window
 from ui.notices import NoticeBar, show_details
 from ui.farm import FarmPanel
@@ -110,6 +112,8 @@ class Desktop(WalletPage):
         self.preview_count = 0
         self.show_makeup_history = False
         self.show_normal_history = False
+        self.site_history = None
+        self.guides = {}
         self.edit_id = None
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.read_executor = ThreadPoolExecutor(max_workers=2)
@@ -360,7 +364,7 @@ class Desktop(WalletPage):
         history = self.button(controls, "历史排程" if normal else "历史记录", partial(self.switch_view, kind, True))
         history.pack(side="left", padx=5)
         self.view_buttons[kind] = (tab, history)
-        label(controls, textvariable=self.mark_text[kind], size=13, color=palette.SUB).pack(side="left", padx=7)
+        Action(controls, "站点历史", self.open_site_history).pack(side="left")
         self.button(controls, "刷新", self.refresh).pack(side="right")
         self.button(controls, "更多 ▾", partial(self.more, kind)).pack(side="right", padx=6)
         if normal:
@@ -369,6 +373,7 @@ class Desktop(WalletPage):
         else:
             self.button(controls, "确认补签", self.confirm, True).pack(side="right")
             self.button(controls, "重新补签", self.retry_makeup).pack(side="right", padx=6)
+        label(controls, textvariable=self.mark_text[kind], size=13, color=palette.SUB).pack(side="left", padx=7)
         cols = [
             ("check", "☐", 45),
             ("day", "日期", 112),
@@ -474,6 +479,33 @@ class Desktop(WalletPage):
         tree.focus(event.widget.rid)
         tree.focus_set()
 
+    def open_guide(self, view):
+        key = "fishing" if view in ("catches", "species") else view
+        win = self.guides.get(key)
+        if win is not None and win.winfo_exists() and win.current_account() != win.account:
+            win.destroy()
+        if win is None or not win.winfo_exists():
+            if key == "fishing":
+                win = FishingBoards(self, view)
+            else:
+                win = {"atlas": AtlasWindow, "badges": BadgeWindow}[key](self)
+            self.guides[key] = win
+        else:
+            if key == "fishing":
+                win.switch(view)
+            win.deiconify()
+            win.lift()
+        return win
+
+    def open_site_history(self):
+        if self.site_history and self.site_history.winfo_exists():
+            self.site_history.deiconify()
+            self.site_history.lift()
+        elif self.origin and token_for(self.origin):
+            self.site_history = SiteHistory(self)
+        else:
+            self.notice.set("请设置站点及拥有签到读取权限的令牌。")
+
     def more(self, kind):
         """输入 kind 为当前签到类型。弹出批量和选中项操作菜单，无返回值。"""
         if self.busy:
@@ -484,7 +516,9 @@ class Desktop(WalletPage):
             menu.add_command(label="归档已完成", command=self.archive_finished)
         for text, fn in (
             ("重抽时刻", self.redraw),
-            ("核对原请求", self.retry),
+            ("查看站点历史", self.open_site_history),
+            ("核对原请求（只读）", self.retry),
+            ("重送原请求…", partial(self.retry, True)),
             ("取消所选", self.cancel),
             ("加载更多历史", self.load_more),
         ):
@@ -912,16 +946,18 @@ class Desktop(WalletPage):
             chosen = job_time(result, "chosen_at").strftime("%H:%M:%S")
             detail = ("后台任务已更新。" if result["state"] == "scheduled" else "") + result["detail"]
             self.notice.set(f"新时刻 {chosen}。{detail}")
-        elif command == "retry":
+        elif command in {"retry", "receipt"}:
             self.load_startup_wallet()
             self.notice.set(result_text(result))
+        elif command == "poll-makeup":
+            self.notice.set("已查询原补签单，请查看对应行的处理结果。此次查询未重送。")
         elif command in {"cancel", "cancel-selected"}:
             self.notice.set("已取消选中的未提交计划。")
         elif command == "archive":
             if result:
-                self.notice.set(f"已把 {len(result)} 条已签到的记录移入历史排程。")
+                self.notice.set(f"已把 {len(result)} 条已签到或因站点记录跳过的计划移入历史排程。")
             else:
-                self.notice.set("当前排程中没有已签到的记录。")
+                self.notice.set("当前没有可归档记录。")
         elif command in {"plan", "edit"}:
             self.notice.set("已保存。可选择该日期并启用当天计划。")
 
@@ -980,12 +1016,12 @@ class Desktop(WalletPage):
         finished = [
             row
             for row in self.jobs.values()
-            if row["kind"] == "normal" and row["state"] == "succeeded" and not row.get("archived")
+            if row["kind"] == "normal" and row["state"] in {"succeeded", "site_exists"} and not row.get("archived")
         ]
         if not finished:
-            self.notice.set("当前排程中没有已签到的记录。")
+            self.notice.set("当前没有可归档记录。")
             return
-        prompt = f"把 {len(finished)} 条已签到的记录移入历史排程？当前排程只保留尚未完成的计划。"
+        prompt = f"把 {len(finished)} 条已签到或因站点记录跳过的计划移入历史排程？"
         if self.dialog.askyesno("归档已完成", prompt, parent=self.root):
             self.invoke("archive")
 
@@ -997,7 +1033,8 @@ class Desktop(WalletPage):
             job_time(r, "window_end").timestamp() + 1 for r in rows if r["state"] in {"draft", "scheduled"}
         ]
         self.expiry = min(ends, default=0)
-        upcoming = min((job_time(r, "chosen_at") for r in rows if r["state"] == "scheduled"), default=None)
+        upcoming = min((job_time(r, "precheck_at" if r.get("precheck_at") else "chosen_at")
+                        for r in rows if r["state"] == "scheduled"), default=None)
         self.next_text.set(upcoming.strftime("下一次   %m月%d日  %H:%M:%S") if upcoming else "暂无已启用计划")
         if self.edit_id and (
             self.edit_id not in self.jobs or self.jobs[self.edit_id]["state"] not in {"scheduled", "draft"}
@@ -1059,6 +1096,8 @@ class Desktop(WalletPage):
             cost_text = str(cost) if cost is not None else f"上限 {row['max_cost']}"
             label = ("补" if kind == "makeup" else "") + SLOT_NAME[row["slot"]]
             state = "处理中" if row["order_id"] and row["state"] == "pending" else STATUS[row["state"]]
+            if row["state"] == "scheduled" and row.get("precheck_at"):
+                state = "待检查站点"
             mark = "☑" if row["id"] in self.checked[kind] else "☐"
             if row.get("manual_at"):
                 label = "即时" + SLOT_NAME[row["slot"]]
@@ -1222,6 +1261,13 @@ class Desktop(WalletPage):
 
     def reset_account(self):
         """清空旧站点的可见缓存，再异步加载当前凭据。无输入，无返回值。"""
+        for window in self.guides.values():
+            if window.winfo_exists():
+                window.destroy()
+        self.guides.clear()
+        if self.site_history and self.site_history.winfo_exists():
+            self.site_history.destroy()
+        self.site_history = None
         self.clear_fruit_view()
         self.farm.clear()
         self.fishing.clear()
@@ -1393,7 +1439,7 @@ class Desktop(WalletPage):
         if self.dialog.askyesno("取消计划", f"取消所选的 {len(rows)} 条未提交计划？", parent=self.root):
             self.invoke("cancel-selected", plan_ids=[row["id"] for row in rows])
 
-    def retry(self):
+    def retry(self, resend=False):
         """确认并核对选中的待确认原请求。无输入，无返回值。"""
         pending = [row for row in (self.checked_rows() or self.selected_rows()) if row["state"] == "pending"]
         if not pending or (
@@ -1402,10 +1448,27 @@ class Desktop(WalletPage):
             self.notice.set("「核对原请求」用于已发出、结果仍待确认的签到。请选中对应记录。")
             return
         row = pending[0]
+        if not resend:
+            if row["order_id"]:
+                self.invoke("poll-makeup", order_ids=[row["order_id"]])
+                return
+            try:
+                self.messaging.check_receipt(row)
+            except (CheckinError, ValueError) as exc:
+                self.notice.set(str(exc))
+                if self.dialog.askyesno("只读核对", f"{exc}\n\n要先查看站点签到历史吗？", parent=self.root):
+                    self.open_site_history()
+            return
+        if self.messaging.receipt:
+            self.notice.set("请等待只读回执查询结束，再决定是否重送。")
+            return
+        if row["kind"] == "normal" and beijing_now() >= job_time(row, "window_end") + timedelta(seconds=1):
+            self.notice.set("签到窗口已结束，请使用「核对原请求（只读）」或「站点历史」。")
+            return
         prompt = "使用原操作编号和原金额重送请求？如果原请求尚未送达，服务端可能在这次处理。"
         if row["order_id"]:
             prompt = "查询原补签单？如果站点查不到，应用会用原编号和金额重送原单。"
-        if self.dialog.askyesno("核对原请求", prompt, parent=self.root):
+        if self.dialog.askyesno("重送原请求", prompt, parent=self.root):
             self.invoke("retry", plan_id=row["id"])
 
 

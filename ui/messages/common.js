@@ -183,13 +183,14 @@ function bindTabs() {
         ...links.map(([k,glyph,title,n])=>btn([icon(glyph,22),span('',title),badge(n)],()=>section(k),
             'railbtn'+(session.section===k?' selected':''),title)),
         div('spacer'),tool('refresh','刷新当前页',async()=>{
-            if(session.section==='chat')await syncInbox();
+            if(session.section==='chat'||session.section==='notices')await syncInbox();
             section(session.section,true);
         }));
 }
 function section(key,refresh=false) {
     if (session.section===key && !refresh) return;
     saveDraft();
+    session.refreshNotices=null;
     session.section=key;
     session.revision=(session.revision||0)+1;
     bindTabs();

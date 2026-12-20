@@ -1,6 +1,8 @@
 """按站点隔离的 Hola 客户端。每次业务操作内复用已连接的 HTTP 会话。"""
 
-from datetime import date
+from datetime import date, datetime, time, timezone
+from email.utils import parsedate_to_datetime
+from math import ceil
 from uuid import UUID
 from hashlib import sha256
 import http.client
@@ -8,10 +10,48 @@ import json
 from urllib.parse import urlencode
 from threading import local
 
-from core.settings import CheckinError, get_option, set_option, identity_key, parse_origin, token_for
+from hola_sdk import HolaApiError, HolaClient, HolaTransportError
+
+from core.settings import CheckinError, ReadUnavailable, get_option, set_option, identity_key, parse_origin, token_for
 
 
 _connections = local()
+
+
+def retry_delay(value):
+    """Retry-After 可用秒数或 HTTP 日期表示。超过一天的等待不在本次窗口内重试。"""
+    value = (value or "").strip()
+    if value.isascii() and value.isdecimal():
+        return min(86400, int(value)) if len(value) < 10 else 86400
+    if value:
+        try:
+            delta = parsedate_to_datetime(value) - datetime.now(timezone.utc)
+            return min(86400, max(0, ceil(delta.total_seconds())))
+        except (ValueError, TypeError, OverflowError):
+            pass
+    return 0
+
+
+def history_page(data):
+    """只保留展示字段。同一时间的多笔签到必须按各自的记录编号展示。"""
+    try:
+        page, pages, count = (int(data[k]) for k in ("page", "totalPages", "totalCount"))
+        size = int(data["pageSize"])
+        if (size <= 0 or count < 0 or pages < 0 or not 1 <= page <= max(1, pages)
+                or not isinstance(data["items"], list) or len(data["items"]) > min(count, size)):
+            raise ValueError
+        rows = []
+        for item in data["items"]:
+            if (not isinstance(item["id"], str) or not item["id"] or type(item["isMakeUp"]) is not bool
+                    or item["status"] not in ("pending", "succeeded", "refunded")
+                    or not str(item["fruitCost"]).isdecimal()):
+                raise ValueError
+            rows.append(dict(id=item["id"], date=date.fromisoformat(item["date"]).isoformat(),
+                             time=time.fromisoformat(item["time"]).isoformat(), isMakeUp=item["isMakeUp"],
+                             fruitCost=int(item["fruitCost"]), status=item["status"]))
+        return dict(items=rows, page=page, totalPages=max(1, pages), totalCount=count)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise CheckinError("站点签到历史格式异常，请刷新重试。") from None
 
 
 def close_connection():
@@ -59,6 +99,8 @@ def page_info(data, default_size, default_page=1):
 class HolaApi:
     """面向当前 Hola 账号的签到和果果接口客户端。"""
 
+    request_observer = None
+
     def __init__(self, origin, module="checkin"):
         """初始化接口。origin 为标量基址，module 为令牌权限模块名。无返回值。"""
         self.origin, self.url = parse_origin(origin)
@@ -94,6 +136,8 @@ class HolaApi:
                 _connections.client, _connections.origin = client, self.origin
             try:
                 payload = body.encode("utf-8") if body is not None else None
+                if self.request_observer is not None:
+                    self.request_observer(method)
                 client.request(method, path, body=payload, headers=headers)
                 response = client.getresponse()
                 raw = response.read(2_000_001)
@@ -109,7 +153,8 @@ class HolaApi:
                     and isinstance(exc, (ConnectionError, http.client.RemoteDisconnected))
                 ):
                     continue
-                raise CheckinError(f"Hola 请求未获完整响应（{type(exc).__name__}）。") from None
+                error = ReadUnavailable if method == "GET" else CheckinError
+                raise error(f"Hola 请求未获完整响应（{type(exc).__name__}）。") from None
         try:
             data = json.loads(raw) if raw else None
         except (ValueError, UnicodeError):
@@ -117,9 +162,8 @@ class HolaApi:
         self.retry_after = 0
         if response.status >= 400:
             data = data if isinstance(data, dict) else {}
-            delay = response.getheader("Retry-After")
-            if delay and delay.isdecimal():
-                self.retry_after = int(delay)
+            self.retry_after = retry_delay(response.getheader("Retry-After"))
+            if self.retry_after:
                 data["retryAfterSeconds"] = self.retry_after
             if message_code := response.getheader("X-Hola-Message-Error"):
                 data["messageError"] = message_code
@@ -216,13 +260,20 @@ class HolaApi:
             raise CheckinError("耕种已确认，请刷新钱包查看余额。")
         return data
 
+    def check_read(self, status, data):
+        if status in (408, 429) or status >= 500:
+            raise ReadUnavailable(self.reason(status, data), getattr(self, "retry_after", 0))
+        if status != 200:
+            raise CheckinError(self.reason(status, data))
+
     def account(self):
         """读取签到绑定。返回与当前绑定账号对应的标量摘要，无单位。"""
         status, data = self.request("GET", "/api/checkin/binding")
         if status == 204:
             raise CheckinError("当前 Hola 账号尚未绑定签到服务。")
-        if status != 200 or not (data or {}).get("applicationUserId"):
-            raise CheckinError(self.reason(status, data))
+        self.check_read(status, data)
+        if not isinstance((data or {}).get("applicationUserId"), str) or not data["applicationUserId"]:
+            raise CheckinError("站点未返回签到账号。")
         account = sha256(data["applicationUserId"].encode("utf-8")).hexdigest()
         key = identity_key(self.origin, self.token)
         if get_option(key) != account:
@@ -238,7 +289,8 @@ class HolaApi:
         if chosen_at is not None:
             query["targetTime"] = chosen_at.strftime("%H:%M:%S")
         status, data = self.request("GET", "/api/checkin/quote", query=query)
-        if status != 200 or not data or data.get("allowed") is not True:
+        self.check_read(status, data)
+        if not data or data.get("allowed") is not True:
             raise CheckinError(self.reason(status, data))
         if data.get("isMakeUp") is not (chosen_at is not None) or data.get("targetDate") != day:
             raise CheckinError("服务端报价的日期或签到类型与计划不同。")
@@ -247,9 +299,30 @@ class HolaApi:
         except (KeyError, TypeError, ValueError):
             raise CheckinError("服务端报价缺少可用的果果金额。") from None
 
+    def _read_checkin(self, page=None):
+        """仅用 SDK 做只读查询。连接和凭据不跨账号共享，复查由计划任务统一控制。"""
+        self.retry_after = 0
+        try:
+            with HolaClient(base_url=self.origin, token=self.token, timeout=10, max_read_retries=0) as client:
+                if page is None:
+                    return client.checkin.get_calendar()
+                return client.checkin.get_history(page=page)
+        except HolaApiError as exc:
+            self.retry_after = retry_delay(exc.retry_after)
+            self.check_read(exc.status_code, dict(code=exc.code, message=exc.message, requestId=exc.request_id,
+                                                  errorField=exc.error_field, retryAfterSeconds=self.retry_after))
+        except HolaTransportError as exc:
+            raise ReadUnavailable("读取站点签到数据超时或响应不完整。") from exc
+        except ValueError:
+            raise CheckinError("请检查 HTTPS 站点地址、部署子路径和签到令牌。") from None
+
+    def history(self, page=1):
+        if type(page) is not int or page < 1:
+            raise CheckinError("页码须为正整数。")
+        return history_page(self._read_checkin(page))
+
     def calendar(self):
-        """读取补签日历的打包费和同日上限。返回单个服务端对象，费用以果果计。"""
-        status, data = self.request("GET", "/api/checkin/calendar")
-        if status != 200 or not data:
-            raise CheckinError(self.reason(status, data))
+        data = self._read_checkin()
+        if not isinstance(data, dict) or not isinstance(data.get("days"), list):
+            raise ReadUnavailable("站点日历不完整，请稍后重试。")
         return data

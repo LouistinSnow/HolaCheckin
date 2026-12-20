@@ -7,15 +7,21 @@ from time import monotonic, time as epoch_now
 import tkinter as tk
 from tkinter import simpledialog, ttk
 
+from PIL import ImageTk
+
 from core.api import page_info
 from core.farm import farm_enabled, farm_feed_offer, farm_land_offer, farm_time, load_farm_settings, waterable
 from core.manual import action_preview, duration_text, order_shortages, steal_reason, trade_quantity
 from core.settings import BEIJING, FARM_MODES, CheckinError
 from ui.plots import PlotGrid, SeedGrid, status
-from ui.dpi import font, px
+from ui.dpi import font, on_scale, px
+from ui.atlas_art import CROPS, thumbnail
+from ui.farm_details import OrderDetails, PatrolDetails, allocation_text, crop_icons
 from ui.notices import NoticeBar, show_details
 from ui.scenery import PageBanner
 from ui.theme import Action, label, panel, table, toggle_switch, palette
+
+LOG_CATEGORIES = {"all": "全部记录", "stolen": "被采摘", "golden": "黄金收获", "guard": "看门狗与拦截"}
 
 SECTIONS = {
     "plots": "我的农场",
@@ -55,6 +61,13 @@ class FarmPanel:
         self.badge.pack(side="left", padx=12)
         self.badge.configure(cursor="hand2")
         self.badge.bind("<Button-1>", self.show_run_status)
+        self.atlas_button = Action(head, "作物图鉴", lambda: self.app.open_guide("atlas"))
+        self.atlas_button.configure(border_width=0, fg_color="#30654e", text_color="white", hover_color="#387960")
+        self.atlas_button.pack(side="left")
+        self.patrol_button = Action(head, "巡查详情", self.show_run_status)
+        self.patrol_button.configure(border_width=0, fg_color="#30654e", text_color="white", hover_color="#387960")
+        self.patrol_button.pack(side="left", padx=(px(8), 0))
+        self.patrol = self.allocation_window = None
         card = panel(parent, 12)
         card.shell.pack(fill="both", expand=True)
         self.card = card
@@ -80,7 +93,12 @@ class FarmPanel:
         self.last_notice = ""
         self.owner, self.suggest, self.shortage = None, None, 0
         self.shop_list = False
-        self.neighbor_filter = False
+        self.neighbor_filter = self.following = False
+        self.log_category = "all"
+        for window in (self.patrol, self.allocation_window):
+            if window is not None and window.winfo_exists():
+                window.destroy()
+        self.patrol = self.allocation_window = None
         self.order_count = None
         self.keyword, self.stock_type, self.last_refresh = "", "全部收成", 0
         self.search.set("")
@@ -129,7 +147,12 @@ class FarmPanel:
             return
         self.target = (section, page, owner)
         self.last_refresh = monotonic()
-        self.app.invoke("farm-view", section=section, page=page, search=self.keyword, owner=owner)
+        filters = {}
+        if section == "neighbors" and not owner and self.following:
+            filters["following"] = True
+        if section == "logs" and self.log_category != "all":
+            filters["category"] = self.log_category
+        self.app.invoke("farm-view", section=section, page=page, search=self.keyword, owner=owner, **filters)
 
     def refresh(self):
         """使用当前页码刷新农场快照。无输入，无返回值。"""
@@ -204,31 +227,17 @@ class FarmPanel:
         return False
 
     def show_run_status(self, event=None):
-        """输入 event 为可选点击事件。显示本账号托管状态与最近一轮记录，无返回值。"""
-        d = self.data
-        if not d:
+        """只访问已加载的快照、本机设置和七日巡查库。"""
+        if not self.data:
+            self.app.notice.set("请先加载当前账号的自家农场。")
             return
-        config = d["config"]
-        lines = [
-            ("自动托管中" if d["active"] else "手动操作，托管已暂停"),
-            self.mode_title()
-            + (" · 自动喂狗" if config["feed"] else "")
-            + (" · 邻居采摘" if config["steal"] else ""),
-        ]
-        for name, key in (("上次检查", "lastRun"), ("下次检查", "nextRun")):
-            if d.get(key) and (key == "lastRun" or d["active"]):
-                lines.append(name + datetime.fromtimestamp(d[key], BEIJING).strftime("  %m-%d  %H:%M:%S"))
-        if d["active"] and d.get("maturesAt"):
-            lines.append("预计最早成熟  " + datetime.fromtimestamp(d["maturesAt"], BEIJING).strftime("%m-%d  %H:%M:%S"))
-        if d["active"] and d.get("lastProbe") == d.get("lastRun") and d.get("lastProbe"):
-            lines.append("上次仅复查了成熟时间。下方为最近一次完整托管记录。")
-        if d["active"] and d.get("nextReason"):
-            lines.append("触发原因  " + d["nextReason"])
-        if d["active"] and d["nextRun"] and epoch_now() > d["nextRun"] + 90:
-            lines.append("后台检查已逾期。可点「立即检查」，并在托管设置中重新保存以更新 Windows 任务。")
-        if d["status"]:
-            lines.extend(("", d["status"]))
-        show_details(self.root, "托管状态", "\n".join(lines))
+        if self.patrol is None or not self.patrol.winfo_exists():
+            self.patrol = PatrolDetails(self)
+        else:
+            self.patrol.reload()
+            self.patrol.deiconify()
+            self.patrol.lift()
+        return self.patrol
 
     def mode_title(self):
         config = self.data["config"]
@@ -261,6 +270,14 @@ class FarmPanel:
             return
         self.section, self.page, self.owner = self.target
         self.data, self.s = data, data["snapshot"]
+        if self.section == "logs":
+            self.log_category = data.get("category", "all")
+        if self.section == "neighbors" and not self.owner:
+            self.following = data.get("following", False)
+        if self.allocation_window is not None and self.allocation_window.winfo_exists():
+            self.allocation_window.destroy()
+        if self.patrol is not None and self.patrol.winfo_exists():
+            self.patrol.reload()
         self.last_refresh = monotonic()
         self.received = self.last_refresh
         if "board" in data:
@@ -505,6 +522,12 @@ class FarmPanel:
             self.records[str(i)] = record
             tags = (["stripe"] if i % 2 else []) + ([tag(record)] if tag else [])
             self.tree.insert("", "end", iid=str(i), values=values, tags=tags)
+        if rows and self.section in {"plant", "inventory", "shop", "orders", "history", "breeding"}:
+            def crops_of(record):
+                if self.section in ("orders", "history"):
+                    return [item["crop"].get("code") for item in record["items"]]
+                return [(record.get("crop") or record).get("code")]
+            crop_icons(self.tree, [crops_of(record) for record, _ in rows])
         if select:
             self.tree.bind("<<TreeviewSelect>>", select)
         if not rows:
@@ -701,7 +724,7 @@ class FarmPanel:
                 ("qty", "库存", 90),
                 ("hold", "订单预留", 110),
                 ("can", "可售", 80),
-                ("price", "单价", 80),
+                ("price", "批次单价", 98),
                 ("amount", "预计到账 / 果果", 145),
             ],
             rows,
@@ -848,6 +871,10 @@ class FarmPanel:
     def show_orders(self):
         """查看订单、库存进度、货款及种子奖励。无输入，无返回值。"""
         b = self.data["board"]
+        plan = self.data.get("allocation")
+        if plan:
+            self.button("留地明细", self.open_allocation, parent=self.bottom)
+            label(self.bottom, allocation_text(plan, compact=True), 13, palette.GREEN, True).pack(side="left", padx=px(7))
         self.summary.set(
             f"今日完成 {b['completedToday']}    ·    累计 {b['completedTotal']}    ·    今日可换 {b['replacementsLeft']} 次"
             f"    ·    下次刷新 {stamp(b['nextRefreshUtc'])}    ·    可获种子 {b['seedRewardsLeft']} 次"
@@ -906,6 +933,16 @@ class FarmPanel:
         count = sum(1 for o in b["items"] if o["acceptedUtc"] and not o["completedUtc"] and o["canDeliver"])
         if count:
             label(self.bottom, f"● 可交付 {count} 单", 14, palette.GREEN, True).pack(side="right", padx=8)
+
+    def open_allocation(self):
+        if not self.data or "allocation" not in self.data:
+            return
+        if self.allocation_window is None or not self.allocation_window.winfo_exists():
+            self.allocation_window = OrderDetails(self.root, self.data["allocation"], self.data["config"])
+        else:
+            self.allocation_window.deiconify()
+            self.allocation_window.lift()
+        return self.allocation_window
 
     def order_detail(self, event=None):
         """输入 event 为选择事件，展示订单明细与回礼概率，无返回值。"""
@@ -1042,6 +1079,7 @@ class FarmPanel:
         entry.bind("<Return>", self.find)
         self.button("搜索", self.find)
         self.button("进入农场", self.enter, True)
+        self.button("仅看已关注" if not self.following else "✓ 仅看已关注", self.toggle_following, self.following)
         self.pager(20)
         self.listing(
             [("name", "邻居", 210), ("level", "农场等级", 120), ("plots", "地块数", 120), ("mature", "已成熟", 120)],
@@ -1052,6 +1090,11 @@ class FarmPanel:
         )
         self.tree.bind("<Double-1>", self.enter)
         self.tip.set("成熟地块可能仍处于保护期，进入农场后可查看实际可摘数量。")
+
+    def toggle_following(self):
+        if not self.app.busy:
+            self.following = not self.following
+            self.find()
 
     def find(self, event=None):
         """输入 event 为可选按键事件。按关键词从第一页开始查询，无返回值。"""
@@ -1086,7 +1129,13 @@ class FarmPanel:
                   14, palette.SUB).pack(side="left", padx=px(12))
             body = tk.Frame(self.content, bg=palette.PAPER)
             body.place(relx=.5, rely=.48, relwidth=.74, anchor="center")
-            label(body, job["crop"]["name"] + "   × 1", 22, palette.GREEN, True).pack()
+            title = label(body, job["crop"]["name"] + "   × 1", 22, palette.GREEN, True, compound="left", padx=px(8))
+            def paint():
+                art = thumbnail(CROPS.get(job["crop"].get("code")), px(58), px(42))
+                title.icon = ImageTk.PhotoImage(art, master=title)
+                title.configure(image=title.icon)
+            on_scale(title, paint)
+            title.pack()
             self.breed_status = label(body, size=16, bold=True)
             self.breed_status.pack(pady=px(8))
             self.progress = ttk.Progressbar(body, maximum=100)
@@ -1175,6 +1224,9 @@ class FarmPanel:
 
     def show_logs(self):
         """分页查看当前账号的服务端操作记录。无输入，无返回值。"""
+        if self.section == "logs":
+            for key, title in LOG_CATEGORIES.items():
+                self.button(title, partial(self.filter_logs, key), self.log_category == key)
         self.pager(30)
         items = self.data["page"]["items"]
         if self.section == "breeding_logs":
@@ -1184,6 +1236,11 @@ class FarmPanel:
             [(r, (stamp(r["createdUtc"]), r["kind"], r["text"])) for r in items],
         )
         self.tree.bind("<<TreeviewSelect>>", self.log_detail)
+
+    def filter_logs(self, category):
+        if not self.app.busy and category != self.log_category:
+            self.log_category = category
+            self.go("logs")
 
     def log_detail(self, event):
         """输入 event 为行选择事件。显示完整记录，无返回值。"""

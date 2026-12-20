@@ -60,6 +60,7 @@ def dispatch(command, on_update=None, **inputs):
             "cancel-selected": app.cancel_selected,
             "redraw": app.redraw,
             "retry": app.retry,
+            "receipt": app.apply_receipt,
             "_run": app.run_normal,
             "archive": app.archive_finished,
             "immediate-quote": app.immediate_quote,

@@ -274,6 +274,14 @@ $env:PYINSTALLER_RESET_ENVIRONMENT='1'
 Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue
 """
         + r"""
+# 在后台 PowerShell 5.1 中，Shell 启动可能阻塞，导致下面的启动超时和回退逻辑无法执行。
+function Start-HolaCheckinApplication {
+    $start = [System.Diagnostics.ProcessStartInfo]::new($original)
+    $start.WorkingDirectory = [IO.Path]::GetDirectoryName($original)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    return [System.Diagnostics.Process]::Start($start)
+}
 try {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $source = [IO.File]::OpenRead($new)
@@ -284,7 +292,7 @@ try {
         try { [IO.File]::Replace($new,$original,$backup); break }
         catch { if ($i -eq 29) {throw}; Start-Sleep -Milliseconds 500 }
     }
-    $proc=Start-Process -FilePath $original -WorkingDirectory ([IO.Path]::GetDirectoryName($original)) -PassThru
+    $proc=Start-HolaCheckinApplication
     for ($i=0; $i -lt 180; $i++) {
         if ([IO.File]::Exists($ready)) { break }
         if ($proc.HasExited) {throw 'Startup failed'}
@@ -303,7 +311,7 @@ try {
     }
     $env:HOLA_RESTART_ID=''
     $env:HOLA_UPDATE_FAILED='1'
-    Start-Process -FilePath $original -WorkingDirectory ([IO.Path]::GetDirectoryName($original))
+    [void](Start-HolaCheckinApplication)
 }
 [IO.File]::Delete($ready)
 [IO.File]::Delete($new)

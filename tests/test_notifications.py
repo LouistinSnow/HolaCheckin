@@ -94,9 +94,23 @@ class NotificationTests(TestCase):
         latest = dict(inbox(), notificationChannels=[data("wallet", True, "b"), data("farm", False, "c")])
         notice, = tracker.update(latest)
         self.assertEqual((notice.channel, notice.count, notice.destination()["noticeId"]), ("farm", 1, "c"))
+        self.assertEqual(notice.destination()["channel"], "farm")
         latest["notificationChannels"][0]["muted"] = False
         self.assertEqual(tracker.update(latest), [])
         self.assertEqual(tracker.update(dict(inbox(), notificationChannels=[])), [])
+
+    def test_unmute_does_not_replay_unobserved_muted_history(self):
+        tracker = n.InboxChanges()
+        def state(muted, count):
+            channel = dict(id="farm", muted=muted, unread=count, latest=dict(id=str(count), read=False))
+            return dict(inbox(), notificationChannels=[channel])
+        tracker.update(state(True, 1))
+        self.assertEqual(tracker.unread[("channel", "farm")], 0)
+        self.assertEqual(tracker.update(state(False, 5)), [])
+        self.assertEqual(tracker.unread[("channel", "farm")], 5)
+        arrival, = tracker.update(state(False, 6))
+        self.assertEqual(arrival.count, 1)
+        self.assertEqual(arrival.destination()["channel"], "farm")
 
     def test_replaced_chat_unread_with_same_count(self):
         tracker = n.InboxChanges()
@@ -125,6 +139,17 @@ class DeliveryTests(TestCase):
         self.alerts.show_popup = Mock()
         self.foreground = self.enterContext(patch.object(windows, "foreground", return_value=True))
         self.alerts.update(inbox())
+
+    def test_muting_a_channel_clears_pending_desktop_and_sound(self):
+        farm = dict(id="farm", unread=1, muted=False, latest=dict(id="origin", read=False))
+        data = dict(inbox(), notificationChannels=[farm])
+        self.alerts.update(data)
+        self.assertIn(("channel", "farm"), self.alerts.pending)
+        self.alerts.update(dict(inbox(), notificationChannels=[dict(farm, muted=True)]))
+        self.alerts.deliver()
+        self.alerts.show_popup.assert_not_called()
+        self.alerts.desktop.show.assert_not_called()
+        self.app.read_async.assert_not_called()
 
     def test_burst_is_merged_and_click_goes_to_latest(self):
         alerts = self.alerts

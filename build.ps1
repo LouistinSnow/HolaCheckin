@@ -23,7 +23,7 @@ VSVersionInfo(ffi=FixedFileInfo(filevers=($numbers), prodvers=($numbers), fileTy
 ])
 "@ | Set-Content -LiteralPath $versionFile -Encoding ASCII
     # PyNaCl 的原生扩展在运行时加载 CFFI 后端，PyInstaller 静态分析无法识别它。
-    python -B -m PyInstaller --noconfirm --clean --onefile --windowed --name HolaCheckin --version-file $versionFile --manifest "$PSScriptRoot\HolaCheckin.manifest" --icon "$PSScriptRoot\Hola.ico" --add-data "$PSScriptRoot\Hola.ico:." --add-data "$($guide.FullName):." --add-data "$PSScriptRoot\ui\fishing_lake.png:ui" --add-data "$PSScriptRoot\ui\scenes:ui/scenes" --add-data "$PSScriptRoot\ui\messages:ui/messages" --add-data "$PSScriptRoot\.stage\host:ui/host" --hidden-import _cffi_backend --collect-data customtkinter --workpath ".stage/build" --specpath ".stage" --distpath $OutputDirectory hola_checkin.py
+    python -B -m PyInstaller --noconfirm --clean --onefile --windowed --name HolaCheckin --version-file $versionFile --manifest "$PSScriptRoot\HolaCheckin.manifest" --icon "$PSScriptRoot\Hola.ico" --add-data "$PSScriptRoot\Hola.ico:." --add-data "$($guide.FullName):." --add-data "$PSScriptRoot\ui\fishing_lake.png:ui" --add-data "$PSScriptRoot\ui\atlas:ui/atlas" --add-data "$PSScriptRoot\ui\scenes:ui/scenes" --add-data "$PSScriptRoot\ui\messages:ui/messages" --add-data "$PSScriptRoot\.stage\host:ui/host" --hidden-import _cffi_backend --collect-data customtkinter --workpath ".stage/build" --specpath ".stage" --distpath $OutputDirectory hola_checkin.py
     if ($LASTEXITCODE) { throw "PyInstaller failed." }
     $exe = (Resolve-Path -LiteralPath (Join-Path $OutputDirectory 'HolaCheckin.exe')).Path
     $metadata = (Get-Item -LiteralPath $exe).VersionInfo

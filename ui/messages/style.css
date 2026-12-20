@@ -101,6 +101,7 @@ dialog>.bar{padding:16px 17px 12px 21px}
     background:white;transition:transform .15s;box-shadow:0 1px 3px #1236}
 .alertToggle input[role=switch]:checked{background:#078362}
 .alertToggle input[role=switch]:checked::before{transform:translateX(16px)}
+.dark .alertToggle input[role=switch]{background:#56736d}
 .dark .alertToggle input[role=switch]:checked{background:#259675}
 .soundLevel,.quietTime{padding:0 1px 6px;gap:12px}
 .soundLevel input{flex:1;padding:0;margin:0;accent-color:#078362}
@@ -108,7 +109,34 @@ dialog>.bar{padding:16px 17px 12px 21px}
 .soundLevel button,.quietTime input{font-size:13px;padding:5px 10px}
 .quietTime input{flex:1}
 .quietTime input:disabled,.soundLevel:has(input:disabled) output{opacity:.55}
-.savedHint{margin-left:12px;font-weight:400}
+.savedHint,.noticeStatus{display:block;font-weight:400;margin-top:8px;font-size:12px;overflow-wrap:anywhere}
+.noticeStatus:empty{display:none}
+.noticeTabs{display:flex;gap:3px;padding:4px;background:var(--bg);border-radius:11px}
+.noticeTabs button{flex:1;font-weight:600;color:var(--muted);padding:6px 5px;font-size:13px}
+.noticeTabs button[aria-pressed=true]{color:var(--green);background:var(--paper,white);box-shadow:0 1px 4px #133c3014}
+.modalbody>.noticeTabs{margin-bottom:10px}
+.siteSettings>.bar{gap:12px}
+.channelForm{border:none;padding:0;margin:0;min-width:0}
+.channelForm:disabled{opacity:.6}
+.channelForm .alertGroup{margin-top:8px;padding-top:12px}
+.channelPicker{gap:16px;margin:6px 0 12px}
+.channelPicker select{flex:1;max-width:70%;padding:6px 10px}
+.noticeHint{margin:10px 0;background:var(--bg);padding:11px 14px;border-radius:10px;line-height:1.75}
+.threshold{margin:6px 0}
+.threshold input{flex:1}
+.threshold input[aria-invalid=true]{border-color:var(--red)}
+.threshold button,.noticeActions button{font-size:13px;padding:6px 11px}
+.channelList .listRow{padding:9px 11px;gap:7px}
+.channelList .listRow.current{color:var(--green);font-weight:600}
+.channelList .muted{font-size:11px;font-weight:400}
+.subscribeLink{padding:10px 15px;border-top:1px solid var(--line)}
+.subscribeLink button{width:100%;font-size:13px}
+.noticeCard .pill{width:fit-content;margin-bottom:8px}
+.noticeTitle{align-items:baseline;gap:16px;overflow-wrap:anywhere}
+.noticeTitle time{flex:none;white-space:nowrap}
+.noticeHead,.noticeActions,.noticeActions>.row{flex-wrap:wrap}
+.noticeActions>.row{margin-left:auto;justify-content:flex-end}
+.noticeHead button{font-size:13px;padding:7px 12px}
 .alertSettings{padding-right:1px}
 .profileCard.flash,.day.flash{outline:2px solid var(--green);outline-offset:2px}
 .feed{flex:1;padding:10px 22px 14px 26px;position:relative;overflow-anchor:none}

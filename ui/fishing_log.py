@@ -43,9 +43,11 @@ class FishingLog:
         for key, title in (("inventory", "我的鱼篓"), ("spots", "钓点开放"),
                            ("collection", "鱼类图鉴"), ("history", "垂钓记录")):
             button = self.app.button(head, title, lambda k=key: self.refresh(k, 1))
-            button.configure(border_width=0)
+            button.configure(border_width=0, width=80)
             button.pack(side="left", padx=(0, 3))
             self.tabs[key] = button
+        self.boards_button = Action(head, "渔场榜单", lambda: self.app.open_guide("catches"), width=80)
+        self.boards_button.pack(side="left", padx=(0, 3))
         self.reload = self.app.button(head, "刷新", self.refresh)
         self.reload.pack(side="right")
 
@@ -485,7 +487,7 @@ class FishingLog:
         body.pack(fill="both", expand=True)
         header = tk.Frame(body, bg=palette.PAPER)
         header.pack(fill="x")
-        win.icon = fish_icon(win, fish, scale=2)
+        win.icon = fish_icon(win, fish, scale=3)
         label(header, image=win.icon).pack(side="left", padx=(0, px(14)))
         label(header, fish["name"], 21, palette.INK, True).pack(anchor="w", pady=(px(6), px(3)))
         label(header, f"{fish.get('rarity') or '未知'}   ·   {fish['temperament']}", 14, palette.GREEN).pack(anchor="w")

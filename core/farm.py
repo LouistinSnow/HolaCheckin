@@ -21,6 +21,7 @@ from core.settings import (
 )
 from core.api import HolaApi, page_info, not_submitted
 from core.scheduler import WindowsScheduler, task_lock
+from core.farm_journal import FarmJournal
 from core.manual import action_preview, growing_yields, order_demand, steal_fields, steal_reason
 
 
@@ -57,7 +58,7 @@ def farm_enabled(config):
     return config["mode"] != "off" or config["feed"] or config["steal"]
 
 
-def order_reserve(snapshot, board):
+def order_sizes(snapshot, board):
     """为下一批三单估算空地。未知订单不重复抵扣已经分配给当前订单的库存和在田收成。"""
     rules = snapshot["rules"].get("orders") or {}
     sizes = []
@@ -82,29 +83,77 @@ def order_reserve(snapshot, board):
                 plots += (int(item["quantity"]) + base - 1) // base
             largest = max(largest, plots)
         sizes.extend([largest] * (3 - len(sizes)))
-    return sum(sorted(sizes, reverse=True)[:3])
+    return sorted(sizes, reverse=True)[:3]
+
+
+def order_reserve(snapshot, board):
+    return sum(order_sizes(snapshot, board))
+
+
+def order_allocation(snapshot, demand, spare_plots, expected):
+    """一次分配生成托管可补种的地块和界面明细。demand 已经扣除共享库存。"""
+    remaining = demand.copy()
+    now = farm_time(snapshot["serverUtc"])
+    seen, free, rows = set(), [], []
+    for p in snapshot["plots"]:
+        slot, season = str(p["slot"]), p.get("seasonId")
+        crop = p.get("crop") or {}
+        code = crop.get("code")
+        gross, stolen = p.get("yield"), p.get("stolen")
+        net = max(0, int(gross) - int(stolen)) if crop and gross is not None and stolen is not None else None
+        used = 0
+        if not p["unlocked"]:
+            reason = "未开垦"
+        elif not crop:
+            free.append(p)
+            reason = "空地"
+        elif not season:
+            reason = "缺少季次"
+        elif crop.get("shopGift"):
+            reason = "商城赠种"
+        elif spare_plots.get(slot) == season:
+            reason = "补种作物，不抵扣"
+        elif farm_time(p.get("matureUtc")) <= now:
+            reason = "已到期或缺少成熟时间"
+        elif net is None:
+            reason = "产量数据不完整"
+        elif not net:
+            reason = "无净收成"
+        elif slot in seen:
+            reason = "地块已分配"
+        elif not remaining.get(code):
+            reason = "其他地块已覆盖" if demand.get(code) else "无待种需求"
+        else:
+            used = min(remaining[code], net)
+            seen.add(slot)
+            remaining[code] -= used
+            reason = "抵扣 1 块"
+        rows.append(dict(slot=p["slot"], code=code, name=crop.get("name", "—"), need=demand.get(code, 0),
+                         net=net, used=used, reason=reason, mature=p.get("matureUtc")))
+    missing = demand - growing_yields(snapshot)
+    reserved = min(len(free), max(0, expected - len(seen)))
+    slots = [] if missing else [p["slot"] for p in free[:len(free)-reserved]]
+    for row in rows:
+        if row["reason"] == "空地":
+            row["reason"] = "优先补当前缺口" if missing else "可补种" if row["slot"] in slots else "下批预留"
+    return dict(expected=expected, growing=len(seen), free=len(free), reserved=0 if missing else reserved,
+                slots=slots, missing=dict(missing), rows=rows)
 
 
 def order_plots(snapshot, demand, spare_plots):
-    """只计算仍能填补订单缺口的在田地块。补种季次可供交单，但不抵扣预留。"""
-    remaining = demand.copy()
-    now = farm_time(snapshot["serverUtc"])
-    seen = set()
-    for plot in snapshot["plots"]:
-        crop, season = plot.get("crop"), plot.get("seasonId")
-        if not crop or not season or not plot["unlocked"] or crop.get("shopGift"):
-            continue
-        code, slot = crop["code"], str(plot["slot"])
-        if (remaining[code] <= 0 or slot in seen or spare_plots.get(slot) == season
-                or farm_time(plot.get("matureUtc")) <= now):
-            continue
-        if plot.get("yield") is None or plot.get("stolen") is None:
-            continue
-        net = int(plot["yield"]) - int(plot["stolen"])
-        if net > 0:
-            seen.add(slot)
-            remaining[code] -= net
-    return len(seen)
+    return order_allocation(snapshot, demand, spare_plots, 0)["growing"]
+
+
+def order_plan(snapshot, board, spare_plots):
+    sizes = order_sizes(snapshot, board)
+    plan = order_allocation(snapshot, order_demand(board), spare_plots, sum(sizes))
+    plan.update(sizes=sizes, ready=bool(board["enabled"] and not board["needsRefresh"]))
+    if not plan["ready"]:
+        plan.update(slots=[], reserved=0)
+        for row in plan["rows"]:
+            if not row["code"] and row["reason"] != "未开垦":
+                row["reason"] = "等待订单板更新"
+    return plan
 
 
 def next_day(now):
@@ -211,13 +260,16 @@ def read_farm(api, resource="", query=None, *, neighbor=False):
 class Farm:
     """在同一个账号的农场快照、设置及操作回执上运行业务逻辑。"""
 
-    def __init__(self, api, settings):
+    def __init__(self, api, settings, journal=None):
         """api 为当前账号客户端，settings 为用户级农场状态字典。初始化无返回值。"""
         self.api = api
         self.settings = settings
+        self.journal = journal or FarmJournal()
         self.rate_limited = False
         self.refresh()
         self.account = sha256(f"{api.origin}\n{self.snapshot['ownerId']}".encode("utf-8")).hexdigest()
+        if journal is not None:
+            journal.account = self.account
         self.state = settings["accounts"].setdefault(self.account, {})
         self.config = {**FARM_DEFAULTS, **self.state.get("config", {})}
         self.messages = []
@@ -274,7 +326,7 @@ class Farm:
         """保存当前设置及事务进度。无输入，无返回值。"""
         save_farm_settings(self.settings)
 
-    def inspect(self, section="plots", page=1, search="", owner=None):
+    def inspect(self, section="plots", page=1, search="", owner=None, following=False, category="all"):
         """读取页面所需数据。section 为页名，page 为页码，search 为关键词，owner 为邻居编号，无单位。输出单账号视图。"""
         data = self.view()
         data["section"] = section
@@ -287,10 +339,22 @@ class Farm:
             data["seeds"] = self.inventory()[0] if not self.snapshot["breedingRoom"].get("job") else []
         if section == "orders":
             data["board"] = self.read("orders")
+            data["allocation"] = order_plan(self.snapshot, data["board"], self.state.get("sparePlots", {}))
         if section in ("history", "logs", "breeding_logs"):
-            data["page"] = self.read("orders/history" if section == "history" else "logs", {"page": page})
+            query = {"page": page}
+            if section == "logs" and category != "all":
+                if category not in ("stolen", "golden", "guard"):
+                    raise CheckinError("请选择有效的农场记录分类。")
+                query["category"] = category
+            data["page"] = self.read("orders/history" if section == "history" else "logs", query)
+            data["category"] = query.get("category", "all")
         if section == "neighbors" and not owner:
-            data["page"] = self.read("neighbors", {"search": search, "page": page})
+            if len(search) > 80:
+                raise CheckinError("搜索关键词最多 80 个字符。")
+            query = {"search": search, "page": page}
+            if following:
+                query["followingOnly"] = "true"
+            data.update(page=self.read("neighbors", query), following=following)
         if owner:
             data["neighbor"] = self.read(query={"ownerId": owner}, neighbor=True)
         return data
@@ -365,6 +429,9 @@ class Farm:
         )
         self.state["pending"] = {
             "body": body,
+            "submitted": epoch_now(),
+            "cost": next((int(c["seedPrice"]) * int(fields["quantity"]) for c in self.snapshot["rules"]["crops"]
+                          if c["code"] == fields.get("cropCode")), None) if action == "BuySeeds" else None,
             "feature": feature,
             "guard": guard,
             "credit": credit,
@@ -398,6 +465,7 @@ class Farm:
             raise CheckinError(self.api.reason(status, result))
         command = json.loads(pending["body"])
         action = command["action"]
+        self.journal.receipt(command, pending, result)
         if result["succeeded"]:
             if pending["feature"] == "own":
                 if action == "Harvest":
@@ -781,6 +849,7 @@ class Farm:
         )
         self.messages.insert(0, f"订单已接 {accepted} 单，已交付 {delivered} 单，进行中 {len(active)} 单。")
         self.demand = order_demand({"items": active})
+        self.journal.plan = order_plan(self.snapshot, board, self.state.get("sparePlots", {}))
         missing = self.demand - growing_yields(self.snapshot)
         crops = {i["crop"]["code"]: i["crop"] for o in active for i in o["items"]}
         return [(crops[code], qty) for code, qty in missing.items()]
@@ -807,17 +876,16 @@ class Farm:
         """优先用库存种子。返回是否已满足全部订单缺口，失败时保留空地供下轮重试。"""
         free = [plot for plot in self.snapshot["plots"] if plot["unlocked"] and not plot["crop"]]
         if spare:
-            if self.demand - growing_yields(self.snapshot):
+            plan = order_allocation(self.snapshot, self.demand, self.state.get("sparePlots", {}), self.reserve)
+            self.journal.plan = plan
+            if plan["missing"]:
                 self.messages.append("在田净收成还不足以完成已接订单，暂不补种。")
                 return False
-            growing = order_plots(self.snapshot, self.demand, self.state.get("sparePlots", {}))
-            reserved = max(0, self.reserve - growing)
-            count = max(0, len(free) - reserved)
             self.messages.append(
-                f"下一批三单预计需要 {self.reserve} 块，订单在种 {growing} 块，"
-                f"当前空地 {len(free)} 块，实际预留 {len(free) - count} 块，可补种 {count} 块。"
+                f"下一批三单预计需要 {self.reserve} 块，订单在种 {plan['growing']} 块，"
+                f"当前空地 {len(free)} 块，实际预留 {plan['reserved']} 块，可补种 {len(plan['slots'])} 块。"
             )
-            free = free[:count]
+            free = [p for p in free if p["slot"] in plan["slots"]]
         if not free or not needs:
             return not needs
         seeds, _ = self.inventory()
@@ -935,43 +1003,72 @@ class Farm:
 
     def reset_visits(self):
         """立即检查或重新启用采摘时忽略旧的巡查时间，保留服务端冷却和待核对请求。无输入，无返回值。"""
-        self.state.update(scanAt=0, neighborPage=1, neighborChecks={})
+        self.state.update(scanAt=0, neighborPage=1, neighborChecks={}, scanStart=epoch_now())
         for owner in self.state.get("neighbors", {}):
             self.state["neighbors"][owner] = 0
 
-    def neighbor_due(self, neighbor, now, attempted):
-        """计算邻居下次检查时间。neighbor 为农场快照，now 为服务器 Unix 秒数，attempted 为本轮地块编号集。
+    def observe_own(self):
+        """只读复查和完整巡查都保留同一轮最终快照，包含已耗尽的浇水空间。"""
+        watch = self.state.get("cropWatch") or {}
+        s = self.snapshot
+        now = farm_time(s["serverUtc"])
+        self.journal.visits["self"] = {}
+        for p in s["plots"]:
+            if not p.get("crop") or not p["unlocked"]:
+                continue
+            season = p.get("seasonId") or p.get("plantedUtc")
+            mature = farm_time(p.get("matureUtc"))
+            checks = watch.get("checks", []) if watch.get("season") == [str(p["slot"]), season] else []
+            reason = "尚未到期" if mature > now else "已到期" if mature else "缺少成熟时间"
+            self.journal.observe("self", dict(own=True, owner="自家", slot=p["slot"], season=season,
+                name=p["crop"]["name"], mature=mature, advance=water_advance(p, s["rules"]) if mature > now else 0,
+                checks=checks, protected=farm_time(p.get("protectedUntilUtc")), available=mature+2 if mature else 0,
+                reason=reason if self.config["mode"] != "off" else "未托管种植", at=epoch_now()))
 
-        返回 Unix 秒数，包含作物成熟和采摘保护结束时刻。
-        """
+    def neighbor_due(self, neighbor, now, attempted):
+        """同一份候选时刻用于唤醒和巡查明细。绝对复查点不随每次访问递归拆分。"""
         times = []
         rules = neighbor.get("rules") or self.snapshot["rules"]
         fixed = max(farm_time(neighbor.get("protectionUntilUtc")), farm_time(self.snapshot.get("protectionUntilUtc")))
+        owner = neighbor["ownerId"]
+        self.journal.visits.setdefault(str(owner), {})
         for plot in neighbor["plots"]:
-            if (not plot["crop"] or not plot["unlocked"] or not plot.get("seasonId")
-                    or plot["attempted"] or int(plot["slot"]) in attempted):
+            if not plot["crop"] or not plot["unlocked"]:
                 continue
             maturity = farm_time(plot.get("matureUtc"))
-            if not maturity:
-                continue
             protected = farm_time(plot.get("protectedUntilUtc"))
             if not protected and maturity > now:
                 protected = maturity + int(rules.get("matureProtectionMinutes") or 0) * 60
-            available = max(maturity + 2, protected, fixed)
+            protected = max(protected, fixed)
+            visited = bool(plot["attempted"] or int(plot["slot"]) in attempted)
+            available = max(maturity + 2, protected) if maturity and plot.get("seasonId") and not visited else 0
+            advance = water_advance(plot, rules) if maturity > now else 0
+            checks = []
             if available > now:
                 times.append((available, False))
-            if maturity <= now:
-                continue
-            # 作物的保护期可随浇水前移，新手保护不变。在可提前的窗口只取两个
-            # 固定时间点，下一轮不会再从「现在」开始切分时间。
-            advance = water_advance(plot, rules)
-            if advance > 0:
-                first = max(fixed, maturity - advance + 2)
-                second = max(fixed, maturity - advance / 2 + 2)
-                if now < first <= available - 300:
-                    times.append((first, True))
-                if second >= first + 300 and now < second <= available - 300:
-                    times.append((second, True))
+                if advance > 0:
+                    first = max(fixed, maturity - advance + 2)
+                    second = max(fixed, maturity - advance / 2 + 2)
+                    if now < first <= available - 300:
+                        checks.append(first)
+                    if second >= first + 300 and now < second <= available - 300:
+                        checks.append(second)
+                    times.extend((t, True) for t in checks)
+            guarded = bool(maturity and maturity <= now < protected)
+            if visited:
+                reason = "本季已尝试"
+            elif not plot.get("seasonId") or not maturity:
+                reason = "缺少季次或成熟时间"
+            elif maturity > now:
+                reason = "尚未到期"
+            elif guarded:
+                reason = "保护中"
+            else:
+                reason = steal_reason(neighbor, plot) or "可采摘"
+            self.journal.observe(owner, dict(own=False, owner=neighbor.get("ownerName") or "邻居",
+                slot=plot["slot"], season=plot.get("seasonId"), name=plot["crop"]["name"], mature=maturity,
+                advance=advance, protected=protected, checks=checks, available=available, reason=reason,
+                at=epoch_now(), 保护中=guarded, 已尝试=bool(plot["attempted"]), 已被摘=int(plot.get("stolen") or 0) > 0))
         due, probe = min(times, default=(next_day(now), False))
         owner = neighbor["ownerId"]
         checks = self.state.setdefault("neighborChecks", {})
@@ -1057,6 +1154,10 @@ class Farm:
                 result = self.send(
                     "Steal", feature="steal", guard=target["seasonId"], **steal_fields(neighbor, target)
                 )
+                entry = self.journal.visits[str(owner)][target["slot"]]
+                entry.update(outcome=True, checks=[], available=0,
+                             reason="看门狗拦截 · 冷却中" if result.get("caught") else
+                             f"采摘成功 {result.get('quantity') or 0} 个" if result["succeeded"] else "采摘未成功")
                 attempted.add(int(target["slot"]))
                 targets[owner] = self.neighbor_due(neighbor, current, attempted)
                 remaining -= 1
@@ -1138,8 +1239,8 @@ class Farm:
             name = f"{plot['slot']} 号地{plot['crop']['name']}"
             season = [str(plot["slot"]), plot.get("seasonId") or plot.get("plantedUtc")]
             candidates.append((maturity + 2, name + "成熟", False))
-            if checked or previous.get("season") == season:
-                checks = previous["checks"]
+            if previous.get("season") == season:
+                checks = previous["checks"] if any(waterable(p, now) for p in self.snapshot["plots"]) else []
                 # 实际执行可能比计划晚，越过的检查点一起跳过。
                 if checked:
                     checks = checks[1:]
@@ -1154,6 +1255,7 @@ class Farm:
             retry_farm(self.state, f"{reason}，复查状态")
             return
         self.state.update(lastRun=local_now, lastProbe=local_now if checked else 0, failures=0,
+                          clockOffset=self.clock_offset,
                           cropWatch=watch, maturesAt=maturity - self.clock_offset if plot else 0,
                           nextRun=max(local_now + 1, when - self.clock_offset), nextReason=reason, probe=probe)
 
@@ -1174,6 +1276,7 @@ class Farm:
     def run(self, *, scheduled=False):
         """仅邻居事件到期时，跳过未到期的订单、种植和喂食。"""
         self.wake_times.clear()
+        self.state["clockOffset"] = self.clock_offset
         failed = False
         actions = []
         now = farm_time(self.snapshot["serverUtc"])
@@ -1183,9 +1286,11 @@ class Farm:
                       and not self.state.get("failures") and 0 < self.state.get("nextNeighbor", 0) <= now
                       and (not own or own[0] > now) and (not crop or farm_time(crop["matureUtc"]) > now))
         if visit_only:
+            self.journal.kind = "邻居复查"
             if own:
                 self.wake(*own)
         else:
+            self.state["ownEvents"] = []
             if self.config["mode"] != "off":
                 actions.append(self.own_crops)
             if farm_enabled(self.config):
@@ -1202,6 +1307,8 @@ class Farm:
                 try:
                     if action == self.neighbor_harvest:
                         self.state["ownWake"] = min(self.wake_times, default=None)
+                        if not visit_only:
+                            self.state["ownEvents"] = list(self.wake_times)
                         start = len(self.wake_times)
                         action()
                         self.state["nextNeighbor"] = min((t for t, _ in self.wake_times[start:]), default=0)
@@ -1215,6 +1322,8 @@ class Farm:
         except CheckinError as exc:
             failed = True
             self.messages.append(str(exc))
+        if not self.config["steal"]:
+            self.state["ownEvents"] = list(self.wake_times)
         plot = self.next_crop()
         if plot and not plot.get("matureUtc"):
             failed = True
@@ -1296,13 +1405,19 @@ def operate_farm(command, *, account=None, config=None, expected=None, jobs=None
                 "nextRun": 0,
                 "pending": bool(state.get("pending")),
             }
-        api = None
+        api = farm = None
+        journal = FarmJournal()
         try:
             api = HolaApi(origin_setting(), module="farm")
             if worker and api.origin != accounts[active]["origin"]:
                 raise CheckinError("站点已切换，请在当前农场重新保存自动设置。")
-            farm = Farm(api, settings)
+            api.request_observer = journal.request
+            if worker:
+                journal.account = active
+                journal.kind = "定时巡查"
+            farm = Farm(api, settings, journal)
             if worker and farm.account != active:
+                journal.kind = ""
                 raise CheckinError("Hola 账号已切换，请在当前农场重新保存自动设置。")
             if account and farm.account != account:
                 raise CheckinError("当前账号已变化，请重新读取果果农场。")
@@ -1315,8 +1430,12 @@ def operate_farm(command, *, account=None, config=None, expected=None, jobs=None
                     raise CheckinError("请先保存要启用的农场自动设置。")
                 if command == "farm-once" and farm.config["steal"]:
                     farm.reset_visits()
-                if not worker or not farm.check_maturity():
+                if worker and farm.check_maturity():
+                    journal.kind = "自家复查"
+                else:
+                    journal.kind = "定时巡查" if worker else "立即检查"
                     farm.run(scheduled=worker)
+                farm.observe_own()
             elif command == "farm-settings":
                 farm.require_open()
                 config = {**FARM_DEFAULTS, **config}
@@ -1345,9 +1464,9 @@ def operate_farm(command, *, account=None, config=None, expected=None, jobs=None
                 if config["steal"]:
                     farm.reset_visits()
                 farm.state.update(
-                    config=config, origin=api.origin, nextRun=first_run, nextReason="首次检查", armed=True,
+                    config=config, origin=api.origin, startedAt=epoch_now(), nextRun=first_run, nextReason="首次检查", armed=True,
                     failures=0, probe=False, lastProbe=0, cropWatch=None, maturesAt=0,
-                    ownWake=None, nextNeighbor=0, status="已保存，将在下一次后台触发时检查农场。"
+                    ownWake=None, ownEvents=[], nextNeighbor=0, status="已保存，将在下一次后台触发时检查农场。"
                 )
                 settings["active"] = farm.account
                 farm.save()
@@ -1366,6 +1485,13 @@ def operate_farm(command, *, account=None, config=None, expected=None, jobs=None
             delay = getattr(api, "retry_after", 0)
             accounts[active]["status"] = str(exc)
             retry_farm(accounts[active], "异常后重试", delay if isinstance(delay, int) else 0)
+        finally:
+            summary = ""
+            if journal.kind:
+                state = accounts.get(journal.account, {})
+                summary = ("仅复查成熟时间，未执行交易。" if journal.kind == "自家复查"
+                           else str(state.get("status", "")))
+            journal.finish(summary.replace(api.token, "[令牌]") if summary and api and api.token else summary)
         if worker or command == "farm-once":
             arm_farm(scheduler, settings)
         return None if worker else farm.view()

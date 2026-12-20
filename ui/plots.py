@@ -10,6 +10,7 @@ from core.farm import farm_time
 from ui.theme import palette
 from ui.dpi import factor, font, px
 from ui.crops import bed_icon
+from ui.atlas_art import CROPS, thumbnail
 
 
 def status(plot, now):
@@ -193,7 +194,10 @@ class SeedGrid(FarmGrid):
                 width=px(2) if selected else 1,
                 fill=palette.CHECKED if selected else palette.PAPER,
             )
-            draw_bed(self, x + 54, y + 57, dict(crop=crop, unlocked=True), True)
+            key = crop["code"], px(84), px(74)
+            if key not in self.icons:
+                self.icons[key] = ImageTk.PhotoImage(thumbnail(CROPS.get(key[0]), *key[1:]), master=self)
+            self.create_image(x + 54, y + 47, image=self.icons[key])
             self.create_text(
                 x + 54, y + 104, text=state, font=font(self, 12), fill=palette.GREEN if state == "可购买" else palette.GOLD
             )
