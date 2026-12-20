@@ -969,6 +969,7 @@ class Desktop(WalletPage):
         if getattr(self, "closing", False):
             return
         self.messaging.tick()
+        self.farm.check_goldens()
         if self.busy:
             return
         self.update_fruit_buttons()

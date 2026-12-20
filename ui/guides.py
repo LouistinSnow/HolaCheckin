@@ -183,8 +183,13 @@ class AtlasWindow(GuideWindow):
         self.keyword.trace_add("write", lambda *_: self.draw())
         self.progress = ttk.Progressbar(self.controls, length=px(138))
         self.progress.pack(side="right")
+        Action(self.footer, "黄金作物", self.goldens).pack(side="right", padx=px(6))
         label(self.footer, "种子按包计价，参考售价按个计价。出售请以仓库各批次的实际单价为准。",
               13, palette.SUB).pack(fill="x", pady=(px(8), 0))
+
+    def goldens(self):
+        self.destroy()
+        self.app.farm.open_goldens()
 
     def refresh(self):
         self.progress.configure(value=0)

@@ -173,6 +173,7 @@ def main(argv=None):
         root.destroy()
         assets = [GUIDE_PATH, ICON_PATH, *(HERE / "messages" / name for name in
                   ("index.html", "style.css", "common.js", "notifications.js", "chat.js", "cards.js", "people.js", "extras.js",
+                   "conversation.js", "games.js", "media.js",
                    "appearance.js", "skins/artwork.js", "skins/bubbles.css", "skins/cards.css", "skins/portraits.css"))]
         colors, faces, portraits = designs()
         if not colors or not faces or not portraits:

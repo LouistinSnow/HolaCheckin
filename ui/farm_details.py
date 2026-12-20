@@ -208,7 +208,8 @@ class PatrolDetails(DetailWindow):
         bar = tk.Frame(self.content, bg=palette.PAPER)
         bar.pack(fill="x", pady=(0, px(10)))
         self.picker = ttk.Combobox(bar, state="readonly", width=29, font=font(self),
-                                   values=[stamp(r["at"]) + "   " + r["kind"] for r in rows])
+                                   values=[stamp(r["at"]) + "   " + r["kind"] +
+                                           (" · 黄金收获" if "黄金收获" in r["status"] else "") for r in rows])
         self.picker.pack(side="left", padx=(0, px(8)))
         self.filter = ttk.Combobox(bar, state="readonly", width=10, font=font(self),
                                    values=("全部地块", "仅自家", "仅邻居"))
@@ -259,6 +260,9 @@ class PatrolDetails(DetailWindow):
             self.note.configure(text="历史从 v1.5.9 首次巡查起记录。暂停托管后仍可查看本机记录。")
             return
         info = f"本轮查询 {record['reads']} 次 · 提交 {record['writes']} 次"
+        golden = next((line for line in record["status"].splitlines() if line.startswith("黄金收获")), "")
+        if golden:
+            info += "    " + golden
         if not rows:
             self.note.configure(text=info + "    " + record["status"][:160])
             return

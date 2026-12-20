@@ -21,12 +21,20 @@ ROUTES = {
     "private": ("POST", "direct-conversations", str),
     "group": ("POST", "groups", str),
     "manage": ("POST", "groups/{c}/actions", bool),
+    "member": ("PUT", "groups/{c}/members/{u}/settings", bool),
     "chat": ("GET", CONV, dict),
     "messages": ("GET", CONV + "/messages", list),
     "item": ("GET", MSG, dict),
     "context": ("GET", MSG + "/context", dict),
     "thread": ("GET", MSG + "/thread", dict),
     "recalls": ("GET", CONV + "/recalls", list),
+    "recall": ("PUT", MSG + "/recall", dict),
+    "bundle": ("POST", CONV + "/forward-bundles", bool),
+    "quota": ("GET", "media/quota", dict),
+    "stickers": ("GET", "media/stickers", list),
+    "sticker": ("PUT", "media/stickers/{media}", bool),
+    "imageAccess": ("GET", "media/{media}/access", dict),
+    "fileAccess": ("GET", "media/files/{media}/access", dict),
     "send": ("POST", CONV + "/messages", dict),
     "card": ("POST", CONV + "/cards", bool),
     "forward": ("POST", CONV + "/forwards", bool),
@@ -139,7 +147,7 @@ def perform(api, op, args):
     method, template, expected = ROUTES[op]
     if op in CHANNEL_FIELDS:
         validate_channel_write(op, args)
-    path = template.format(**{key: segment(args.get(key)) for key in ("c", "m", "channel", "topic")
+    path = template.format(**{key: segment(args.get(key)) for key in ("c", "m", "u", "media", "channel", "topic")
                               if "{"+key+"}" in template})
     if not path.startswith("/"):
         path = "/api/messaging/" + path
@@ -148,13 +156,44 @@ def perform(api, op, args):
         raise CheckinError("消息请求格式不正确。")
     if op == "card" and str((body or {}).get("kind", "")).strip().lower() == "chat.red-packet":
         raise CheckinError("收发红包需要本人网页登录。")
-    if op in ("send", "card", "forward", "checkout"):
+    if op in ("send", "card", "forward", "bundle", "checkout"):
         body = outbound(body)
+    if op == "bundle":
+        ids = body.get("messageIds")
+        segment(body.get("sourceConversationId"))
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= 20
+                or len({segment(item) for item in ids}) != len(ids)):
+            raise CheckinError("请选择同一会话内 1 至 20 条不重复的消息。")
+    if op == "member":
+        if not isinstance(body, dict) or set(body) != {"action", "value", "joinedSequence", "version"}:
+            raise CheckinError("请刷新成员信息并重新确认。")
+        action, value = body["action"], body["value"]
+        if (not isinstance(value, str) or not str(body["version"]).isdecimal()
+                or not str(body["joinedSequence"]).isdecimal() or int(body["joinedSequence"]) < 1
+                or action not in ("nickname", "hide", "silence")
+                or action == "nickname" and (len(value.strip().encode("utf-16-le")) > 48
+                                             or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value))
+                or action == "hide" and value not in ("true", "false")
+                or action == "silence" and value not in ("10", "60", "1440", "10080", "forever", "off")):
+            raise CheckinError("请核对群成员设置。")
+    if op == "recall" and body is not None:
+        raise CheckinError("撤回只需原消息编号。")
+    if op == "sticker":
+        if (not isinstance(body, dict) or type(body.get("enabled")) is not bool
+                or (body["enabled"] and set(body) not in ({"enabled", "messageId"}, {"enabled", "uploadOperationId"}))
+                or (not body["enabled"] and len(body) != 1)):
+            raise CheckinError("收藏时请选择一个来源，取消收藏无需来源。")
+        if "uploadOperationId" in body:
+            operation_id(body["uploadOperationId"])
+        if "messageId" in body:
+            segment(body["messageId"])
     payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")) if body is not None else None
     status, result = api.request_json(method, path, query=args.get("query"), body=payload)
     info = result if isinstance(result, dict) else None
     if status == 204 and expected is bool and result is None:
         return True
+    if op in ("member", "bundle", "sticker") and 200 <= status < 300:
+        raise CheckinError("站点未返回预期的空回执，请刷新核对。")
     if op in CHANNEL_FIELDS and 200 <= status < 300:
         raise CheckinError("站点未返回预期的频道回执，请刷新核对。")
     if status != 200 or (info and (info.get("succeeded") is False or info.get("error"))):
@@ -170,6 +209,8 @@ def perform(api, op, args):
         result = int(result)
     if type(result) is not expected or result is False or result == "":
         raise CheckinError("站点没有确认本次操作，请刷新核对。")
+    if op == "recall" and (result.get("id") != args["m"] or not result.get("recalledAt")):
+        raise CheckinError("撤回回执不完整，请重读原消息。")
     if op == "send":
         if (result.get("conversationId") != args["c"] or result.get("operationId") != body["operationId"]
                 or not isinstance(result.get("messageId"), str) or not result["messageId"].strip()

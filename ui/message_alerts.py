@@ -3,10 +3,12 @@
 from dataclasses import replace
 from time import monotonic
 import tkinter as tk
+from PIL import ImageTk
 
 from core import notifications
 from core.settings import CheckinError
 from ui import windows_notifications as windows
+from ui.atlas_art import CROPS, thumbnail
 from ui.dpi import font, px
 from ui.notices import fit
 from ui.theme import label, logo, palette
@@ -23,6 +25,7 @@ class MessageAlerts:
         self.reset()
 
     def dismiss(self):
+        self.golden_callback = None
         self.deferred = None
         if self.auto_sound:
             self.auto_sound.cancel()
@@ -115,16 +118,40 @@ class MessageAlerts:
         return self.app.read_async(windows.play_sound, finish, volume=volume)
 
     def open(self, _event=None):
+        if self.golden_callback:
+            action = self.golden_callback
+            self.dismiss()
+            self.app.tray.restore()
+            action()
+            return
         if self.displayed:
             destination = self.displayed.destination()
             self.dismiss()
             self.navigate(destination)
 
-    def show_popup(self, title, body):
+    def golden(self, items, action):
+        self.dismiss()
+        self.golden_callback = action
+        title = "农场 · 黄金收获"
+        body = "、".join(f"{r['name']} × {r['quantity']}" for r in items) if self.settings["preview"] else "黄金收藏有更新"
+        if self.settings["sound"] and self.settings["volume"]:
+            self.auto_sound = self.sound(self.settings["volume"])
+        if windows.foreground(self.root):
+            if self.settings["popup"]:
+                self.show_popup(title, body, items[0]["code"] if self.settings["preview"] else None)
+        elif self.settings["desktop"]:
+            if not self.desktop.show(title, body, self.open) and self.settings["popup"]:
+                self.deferred = (title, body)
+
+    def show_popup(self, title, body, crop=None):
         frame = self.popup = tk.Frame(self.root, bg=palette.PAPER, highlightthickness=1,
                                       highlightbackground=palette.BORDER, cursor="hand2")
         tk.Frame(frame, bg=palette.GREEN, width=px(4)).pack(side="left", fill="y")
-        logo(frame).pack(side="left", padx=(px(14), px(10)))
+        if crop in CROPS:
+            frame.crop = ImageTk.PhotoImage(thumbnail(CROPS[crop], px(52), px(48)), master=frame)
+            label(frame, image=frame.crop).pack(side="left", padx=(px(12), px(8)))
+        else:
+            logo(frame).pack(side="left", padx=(px(14), px(10)))
         close = tk.Button(frame, text="×", command=self.dismiss, font=font(frame, 19),
                           relief="flat", bd=0, bg=palette.PAPER, fg=palette.SUB,
                           activebackground=palette.MINT, activeforeground=palette.GREEN, cursor="hand2")

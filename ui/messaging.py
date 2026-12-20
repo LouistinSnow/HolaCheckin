@@ -12,12 +12,15 @@ import subprocess
 from threading import Thread
 from time import monotonic, sleep
 import tkinter as tk
+from tkinter import filedialog
+from tempfile import NamedTemporaryFile
 
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
-from core import messaging
+from core import chat_media, messaging
 from core.settings import CheckinError, identity_key, origin_setting, parse_origin, token_for
 from ui import windows_notifications as windows
+from ui.atlas_art import CROPS, FISH
 from ui.dpi import px
 from ui.message_alerts import MessageAlerts
 from ui.theme import Action, label, palette
@@ -288,6 +291,7 @@ class MessagePanel:
                 continue
             if event.get("event") == "ready":
                 self.ready = True
+                self.post(sprites={"crops": CROPS, "fish": FISH})
                 self.placeholder.place_forget()
                 self.fit()
                 self.set_visible(self.visible)
@@ -349,11 +353,66 @@ class MessagePanel:
         else:
             self.view.send("profiles", path=messaging.profile_path(op, args), id=key)
 
+    def transfer(self, key, op, args):
+        epoch, account, view = self.epoch, self.account, self.view
+        destination = None
+        if op != "image" and not self.active:
+            raise CheckinError("请在消息中心前台操作附件。")
+        if op == "saveMedia":
+            name = chat_media.valid_name(args["name"]) if args.get("kind") == "file" else "聊天图片.webp"
+            path = filedialog.asksaveasfilename(parent=self.app.root, title="保存附件", initialfile=name,
+                                                defaultextension=Path(name).suffix)
+            if epoch != self.epoch:
+                return
+            if not path:
+                self.post(id=key, data=False)
+                return
+            destination = Path(path)
+
+        def progress(value):
+            view.send("post", value={"uploadProgress": {"operationId": args["operationId"], "value": value}})
+
+        def finish(job):
+            self.writes.discard(job)
+            if epoch != self.epoch:
+                return
+            try:
+                result = job.result()
+                if destination:
+                    if account != identity_key(self.app.origin, token_for(self.app.origin)):
+                        raise CheckinError("账号已切换，已取消保存。")
+                    # 先写到同目录临时文件，数据完整后才替换用户确认的目标。
+                    with NamedTemporaryFile(dir=destination.parent, delete=False) as temp:
+                        try:
+                            temp.write(result)
+                            temp.close()
+                            os.replace(temp.name, destination)
+                        finally:
+                            temp.close()
+                            Path(temp.name).unlink(missing_ok=True)
+                    result = True
+                self.post(id=key, data=result)
+            except Exception as exc:
+                self.post(id=key, error=str(exc) if isinstance(exc, CheckinError) else "附件传输或保存失败。",
+                          retryAfter=getattr(exc, "retry_after", 0))
+
+        if op == "upload":
+            if not self.writer:
+                self.writer = ThreadPoolExecutor(max_workers=1)
+            future = self.writer.submit(chat_media.transfer, account, op, args, progress=progress)
+            self.writes.add(future)
+            self.parent.after(50, self.app.receive_read, future, finish)
+        else:
+            self.app.read_async(chat_media.transfer, finish, account=account, op=op, args=args, target=destination)
+
     def dispatch(self, event):
         key, op, args = event["id"], event["action"], event.get("args", {})
         try:
             if getattr(self.app, "closing", False):
                 raise CheckinError("当前操作不可用。")
+            if op in ("upload", "image", "saveMedia"):
+                self.transfer(key, op, args)
+                return
             if op == "notificationSettings":
                 values = self.alerts.configure(args["values"]) if "values" in args else self.alerts.settings
                 self.post(id=key, data=values)
@@ -386,8 +445,10 @@ class MessagePanel:
             if op in messaging.PROFILES or op in ("signin", "signout"):
                 self.profiles(op, args, key)
                 return
-            if op not in messaging.ROUTES:
+            if op not in messaging.ROUTES or op in ("imageAccess", "fileAccess"):
                 raise CheckinError("当前操作不可用。")
+            if op in ("member", "recall", "sticker", "bundle") and not self.active:
+                raise CheckinError("请在消息中心前台确认操作。")
             self.submit(self.account, op, args, key)
         except (CheckinError, KeyError, ValueError) as exc:
             self.post(id=key, error=str(exc))

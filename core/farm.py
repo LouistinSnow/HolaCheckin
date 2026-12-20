@@ -8,6 +8,7 @@ import json
 from time import monotonic, time as epoch_now
 from uuid import uuid4
 
+from core import goldens
 from core.settings import (
     APP_PREFERENCES,
     BEIJING,
@@ -18,6 +19,7 @@ from core.settings import (
     FARM_DEFAULTS,
     FARM_RECHECK_SECONDS,
     origin_setting,
+    identity_key,
 )
 from core.api import HolaApi, page_info, not_submitted
 from core.scheduler import WindowsScheduler, task_lock
@@ -335,6 +337,8 @@ class Farm:
         if section in ("inventory", "plant"):
             seeds, groups = self.inventory(include_stolen=True)
             data.update(seeds=seeds, produce=list(groups.values()))
+        if section == "goldens":
+            data["golden"] = goldens.details(self.snapshot, self.read)
         if section == "breeding" and self.snapshot.get("breedingRoom"):
             data["seeds"] = self.inventory()[0] if not self.snapshot["breedingRoom"].get("job") else []
         if section == "orders":
@@ -683,6 +687,8 @@ class Farm:
             key = (crop["code"], int(crop["unitPrice"])) if sale else None
             groups[key].append(plot)
         _, inventory = self.inventory() if any(key is not None for key in groups) else ([], {})
+        before_goldens = [r.copy() for r in self.snapshot["goldens"]] if self.snapshot.get("goldens") is not None else None
+        harvested = set()
         for sale_key, plots in groups.items():
             credit = None
             if sale_key:
@@ -702,14 +708,26 @@ class Farm:
                     "keep": before - quantity,
                     "quantity": quantity,
                 }
-            self.send(
+            codes = {p["crop"]["code"] for p in plots}
+            result = self.send(
                 "Harvest",
                 feature="own",
                 credit=credit,
                 guard={str(plot["slot"]): plot["seasonId"] for plot in plots},
                 slots=[int(plot["slot"]) for plot in plots],
             )
+            if result and result.get("succeeded") and not result.get("alreadyProcessed"):
+                harvested.update(codes)
         self.refresh()
+        # 只比较本轮已确认收获前后的自家收藏。统计异常不影响订单、补种或售卖。
+        try:
+            changes = goldens.increments(before_goldens, self.snapshot.get("goldens"), harvested)
+            if changes:
+                self.messages.append("黄金收获 · " + "、".join(f"{v['name']} × {v['quantity']}" for v in changes))
+                self.state["goldenEvent"] = dict(at=epoch_now(), items=changes,
+                    binding=identity_key(self.api.origin, self.api.token))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            self.journal.failed = True
 
     def sell(self):
         """按来源隔离可售额度，订单交付后重读库存与预留量。"""

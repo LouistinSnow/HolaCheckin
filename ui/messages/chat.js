@@ -6,7 +6,8 @@ const self = id => Boolean(id && session.me && id===session.me.userId);
 const group = c => +c.kind===1;
 const otherMember = c => session.me ? c.members.find(p=>!self(p.userId)) :
     c.members.filter(p=>p.name===c.name).length===1 ? c.members.find(p=>p.name===c.name) : null;
-const canSpeak = c => !c.closed && !c.blocked && (!c.adminOnly || +c.myRole>0);
+const silenced = c => group(c) && c.members?.some(p=>self(p.userId) && Date.parse(p.silencedUntil)>Date.now());
+const canSpeak = c => !c.closed && !c.blocked && !silenced(c) && (!c.adminOnly || +c.myRole>0);
 const same = (c) => session.section==='chat' && c===current;
 const textEmojis = ['😀','😂','🥰','😎','🤩','🥹','🤔','🙌','👍','💚','🎉','🌱','🍎','🐟','🎣','🌙'];
 
@@ -66,6 +67,8 @@ function mentionMenu(c) {
 }
 function quoteButton(q, c) {
     if (!q) return null;
+    if(hiddenMember(c,q.senderId) && q.available && !c.expanded?.has(q.messageId))
+        return btn('被引用的发言已折叠，点击查看',()=>{(c.expanded??=new Set()).add(q.messageId);drawFeed(c);},'quote trunc');
     const b=btn(q.available? q.senderName+'　'+q.preview : '原消息不可见',()=>openChat(c.id,q.messageId),'quote trunc');
     b.disabled=!q.available;
     return b;
@@ -84,13 +87,21 @@ function textContent(msg) {
     return box;
 }
 function messageNode(c,m) {
-    if (m.recalledAt || (!m.senderId && !m.card)) {
+    if (m.recalledAt || !m.senderId || m.card?.kind==='group.silence') {
         const item=div('day pre',m.body); item.dataset.sequence=m.sequence; item.dataset.mid=m.id;
         return item;
     }
+    if(hiddenMember(c,m.senderId) && !c.expanded?.has(m.id)){
+        const row=btn(m.senderName+' 的发言已折叠 · 展开',()=>{
+            (c.expanded??=new Set()).add(m.id);drawFeed(c);
+        },'day muted');
+        row.dataset.sequence=m.sequence;row.dataset.mid=m.id;
+        return row;
+    }
     const mine=self(m.senderId);
     const av=btn(avatar(m,38),()=>showPerson(m.senderId),'face','查看个人主页');
-    const byline=div('byline row',span('trunc',mine?'我':m.senderName),el('time','',stamp(m.createdAt)));
+    const nick=group(c) && c.members.find(p=>p.userId===m.senderId)?.groupNickname;
+    const byline=div('byline row',span('trunc',mine?'我':nick||m.senderName),el('time','',stamp(m.createdAt)));
     const box=div('bubble',quoteButton(m.quote,c),m.card?cardContent(c,m):textContent(m));
     if(m.card) box.classList.add('card');
     else decorateBubble(box,m.bubbleSkin,mine);
@@ -178,7 +189,7 @@ function chatHeader(c) {
         tool('more',isGroup?'群聊设置':'会话设置',()=>manageChat(c)));
 }
 function composer(c) {
-    if(!canSpeak(c)) return div('noticeLine',c.closed?'会话已关闭':c.blocked?'已屏蔽。可在会话设置中解除。':'当前仅管理员可以发言。');
+    if(!canSpeak(c)) return div('noticeLine',c.closed?'会话已关闭':c.blocked?'已屏蔽。可在会话设置中解除。':silenced(c)?'当前处于群内禁言期间。':'当前仅管理员可以发言。');
     const face=tool('smile','插入表情',()=>modal('表情',div('inline',textEmojis.map(e=>btn(e,()=>{dismiss();insertText(e);},'emoji')))));
     const draft=drafts.get(c.id);
     draftInput=input('发消息…',2000,draft?.text||'','textarea');
@@ -192,9 +203,10 @@ function composer(c) {
     const tools=div('tools',face,group(c)?btn('@',()=>mentionMenu(c),'tool at','提及成员'):null,
         btn([icon('packet',17),'红包'],()=>packet(c),'link red'),
         group(c)?btn([icon('poll',17),'投票'],()=>pollForm(c),'link'):null,
-        btn([icon('share',17),'分享'],()=>shareForm(c),'link'));
+        btn([icon('share',17),'分享'],()=>shareForm(c),'link'),...mediaTools(c));
     const box=div('compose',replyBox,tools,draftInput,
         div('bar',span('muted','Enter 发送，Shift + Enter 换行'),send));
+    attachFiles(c,box,draftInput);
     if(draft?.quote) requestAnimationFrame(()=>{if(same(c))replyTo(draft.quote);});
     return box;
 }
@@ -230,6 +242,7 @@ async function openChat(id,focusId=null,destination=null) {
         const jump=btn('回到最新 ↓',()=> c.hasNewer?openChat(c.id):feed.scrollTop=feed.scrollHeight,'moreMessages');
         jump.id='jump';
         feed.onscroll=()=>{if(atEnd(feed)&&!c.hasNewer)jump.hidden=true;visibleRead();};
+        c.writable=canSpeak(c);
         $('body').replaceChildren(chatHeader(c),feed,composer(c),jump);
         drawList();
         drawFeed(c,'latest',focusId);
@@ -261,8 +274,16 @@ async function refreshInfo(c, force=false) {
         if(!same(c) || c.loading) return;
         if(String(r.joinedSequence)!==String(c.joinedSequence) ||
             ['closed','adminOnly','myRole','blocked'].some(k=>r[k]!==c[k])) return openChat(c.id);
+        if(canSpeak(r)!==c.writable)return openChat(c.id);
+        const visibility=v=>JSON.stringify([v.hiddenSenderIds,v.members.map(p=>[p.userId,p.hiddenByMe,p.groupNickname])]);
+        const memberChanges=visibility(c)!==visibility(r);
         const prior=JSON.stringify([c.name,c.members.length,c.unreadMentions,c.firstUnreadMentionId,c.pinned,c.muted]);
         for(const k of ['name','members','unreadMentions','firstUnreadMentionId','pinned','muted']) c[k]=r[k];
+        if(memberChanges){
+            c.hiddenSenderIds=r.hiddenSenderIds;
+            c.expanded?.clear();
+            drawFeed(c);
+        }
         if(prior!==JSON.stringify([c.name,c.members.length,c.unreadMentions,c.firstUnreadMentionId,c.pinned,c.muted]))
             $('body').firstChild.replaceWith(chatHeader(c));
         if(c.hasNewer) { if(force) await openChat(c.id); return; }
@@ -328,11 +349,11 @@ async function syncRecalls(c,summary) {
 
 const pendingSends=new Map(), inFlight=new Set();
 // 只有确定结果才移除原请求，断线后连同入群序号和确认金额原样重试。
-async function deliver(op,c,body) {
+async function deliver(op,c,body,confirmed=null) {
     const key=JSON.stringify([op,c,body]);
     requireThat(!inFlight.has(key),'正在等待本次操作的回执。');
     if(!pendingSends.has(key)) {
-        const target=c && (current?.id===c?current:session.chats.find(row=>row.id===c));
+        const target=confirmed || c && (current?.id===c?current:session.chats.find(row=>row.id===c));
         const request={...body,operationId:nonce()};
         if(target && group(target) && +target.joinedSequence>0)
             request.expectedJoinedSequence=target.joinedSequence;
@@ -348,9 +369,13 @@ async function deliver(op,c,body) {
         if(err.code==='membership-changed') {
             pendingSends.delete(key);
             await syncInbox();
-            throw new Error('入群信息已变化，请刷新会话并重新确认。');
+            throw Object.assign(new Error('入群信息已变化，请刷新会话并重新确认。'),{code:err.code});
         }
         if(err.code==='membership-lost')throw new Error('已无法访问该群，原请求仍待核对。');
+        if(err.code==='member-silenced' && current?.id===c) {
+            await refreshInfo(current).catch(()=>{});
+            throw new Error('当前已被禁言，请在群聊设置中查看截止时间。');
+        }
         throw err;
     } finally { inFlight.delete(key); }
 }

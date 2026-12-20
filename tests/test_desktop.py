@@ -1201,6 +1201,53 @@ class DesktopTests(TestCase):
         self.assertFalse(farm.following)
         self.assertEqual(farm.log_category, "all")
 
+    def test_golden_collection_and_native_game_sharing(self):
+        from core.goldens import collection
+        farm, data = self.app.farm, example()
+        snapshot = data["snapshot"]
+        crop = snapshot["rules"]["crops"][1]
+        snapshot["goldens"] = [dict(code="tomato", crop=crop, count=5, firstUtc=snapshot["serverUtc"],
+                                    lastUtc=snapshot["serverUtc"])]
+        data["golden"] = dict(rows=collection(snapshot), stats=(1, 2, True), warning="")
+        farm.target = ("goldens", 1, None)
+        farm.render("farm-view", data)
+        self.root.update_idletasks()
+        self.assertIn("累计 5 个", farm.summary.get())
+        self.assertTrue(farm.tree.item("tomato", "image"))
+        self.assertFalse(any("出售" in b.cget("text") for b in farm.buttons))
+        with patch.object(self.app.messaging, "navigate") as show:
+            farm.tree.selection_set("corn")
+            farm.share_golden()
+            show.assert_not_called()
+            farm.tree.selection_set("tomato")
+            farm.share_golden()
+            self.assertEqual(show.call_args.args[0]["gameShare"]["data"], {"goldenCode": "tomato"})
+            farm.share_farm()
+            self.assertEqual(show.call_args.args[0]["gameShare"]["data"], {})
+            farm.selected = {2}
+            farm.share_plot()
+            self.assertEqual(show.call_args.args[0]["gameShare"]["data"], {"seasonId": "2"})
+            farm.filter_logs("golden")
+            self.assertEqual(self.app.invoke.call_args.kwargs["category"], "golden")
+            self.assertFalse(self.errors)
+
+    def test_fishing_share_excludes_practice_and_uses_catch_id(self):
+        panel = self.app.fishing
+        with patch.object(self.app.messaging, "navigate") as show:
+            for section in ("inventory", "history"):
+                data = fishing_example(section)
+                panel.render("fishing-view", data)
+                panel.tree.selection_set("0")
+                panel.share_catch()
+                share = show.call_args.args[0]["gameShare"]
+                self.assertEqual(share["kind"], "fishing.catch")
+                item = data["page"]["items"][0]
+                self.assertEqual(share["data"], {"id": item.get("catch", item)["id"]})
+            panel.tree.selection_set("2")
+            panel.share_catch()
+            self.assertEqual(show.call_count, 2)
+            self.assertFalse(self.errors)
+
     def test_farm_original_images_keep_rows_and_selection(self):
         data = breeding_example()
         farm = self.app.farm

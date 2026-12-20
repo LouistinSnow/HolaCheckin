@@ -17,6 +17,10 @@ function options(c,m) {
         requireThat(copied,'无法复制，请选中正文后按 Ctrl+C。');dismiss();
     }));
     if(m.canForward)actions.push(btn('转发消息',()=>forward(c,m)));
+    if(bundleEligible(m))actions.push(btn('多选 · 合并转发',()=>chooseBundle(c,m)));
+    if(recallable(c,m))actions.push(btn('撤回消息',()=>ask('撤回消息','确认撤回这条消息？已转发的副本会保留。',
+        '确认撤回',()=>recallMessage(c,m),true),'warn'));
+    mediaActions(c,m,actions);
     if(m.senderId&&!self(m.senderId)) actions.push(btn('举报消息',()=>{
         const why=input('请填写原因',500,'','textarea');
         modal('举报消息',field('举报原因',why),'提交举报',async()=>{
@@ -42,6 +46,8 @@ async function thread(c,m) {
         more.hidden=!r.hasMore||!after;
     }
     function record(item) {
+        if(hiddenMember(c,item.senderId) && !c.expanded?.has(item.id))
+            return btn(item.senderName+' 的发言已折叠，点击定位',()=>{dismiss();openChat(c.id,item.id);},'record');
         return btn([div('bar',span('strong',item.senderName),span('muted',stamp(item.createdAt,true))),
             div('pre',item.body||cardNames[item.card?.kind]||'消息卡片')],()=>{dismiss();openChat(c.id,item.id);},'record');
     }
@@ -51,7 +57,8 @@ async function thread(c,m) {
 function searchLoaded(c) {
     const rows=div('scroll results');
     const find=search('搜索已加载的消息',term=>{
-        const matches=c.messages.filter(m=>m.body.toLowerCase().includes(term.toLowerCase()));
+        const matches=c.messages.filter(m=>(!hiddenMember(c,m.senderId)||c.expanded?.has(m.id)) &&
+            m.body.toLowerCase().includes(term.toLowerCase()));
         rows.replaceChildren(...matches.map(m=>btn([span('strong',m.senderName),span('trunc',m.body)],()=>{
             dismiss();drawFeed(c,'keep',m.id);
         },'record')));
@@ -116,9 +123,12 @@ function manageChat(c) {
         actions.append(btn(exit,()=>ask(exit,`确认${exit}「${c.name}」？`,exit,
             ()=>groupAction(c,role===2?'close':'leave'),true),'warn'));
     }
-    const members=c.members.map(m=>btn([avatar(m,36),span('grow trunc',m.name),
+    const members=c.members.map(m=>btn([avatar(m,36),div('grow',span('trunc',m.groupNickname||m.name),
+        span('muted',m.hiddenByMe?'已折叠　':'',Date.parse(m.silencedUntil)>Date.now()?
+            (m.silencedUntil.startsWith('9999')?'长期禁言':'禁言至 '+stamp(m.silencedUntil,true)):'')),
         span('muted',['成员','管理员','群主'][m.role]),span('green','›')],()=>{
         const choices=div('actionGrid',btn('个人主页',()=>showPerson(m.userId)));
+        addMemberSettings(c,m,choices);
         if(!self(m.userId)) {
             choices.append(btn('发消息',()=>startDirect(m.userId)));
             function manage(label,key) {

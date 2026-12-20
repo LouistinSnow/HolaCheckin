@@ -6,6 +6,9 @@ const cardNames={
 };
 function cardContent(c,m) {
     const k=m.card.kind,d=m.card.data||{}, title=cardNames[k]||'消息卡片';
+    if(k==='chat.forward-bundle' && +m.card.version===1)return bundleCard(m);
+    if(['file','sticker','image'].includes(k))return mediaCard(c,m);
+    if(gameKinds.has(k))return gameCard(m);
     if(k==='chat.red-packet') {
         const {state,progress}=packetInfo(d);
         const packet=btn([div('packetIcon',icon('packet',30)),div('grow',el('h3','trunc',d.greeting||'送你一份好运气'),span('',state))],
@@ -36,24 +39,18 @@ function cardContent(c,m) {
         else box.append(span('muted','站点未返回可用选项。'));
         return box;
     }
-    const fishing=k==='fishing.catch', farm=k==='farm.visit';
-    const name=d.fishName||d.fish?.name||d.name||d.title;
-    const details=fishing?[d.rarity,d.lengthMm?num(d.lengthMm)+' mm':'',d.weightGrams?num(d.weightGrams)+' g':''].filter(Boolean).join('  ·  '):
-        d.target!==undefined?'挑战目标　'+d.target:d.code?'房间号　'+d.code:'';
-    const box=btn([div('shareArt '+(farm?'farmArt':fishing?'fishArt':'')),
-        div('stack grow',span('green strong',title),el('h3','trunc',name||m.body||title),span('muted',details||'查看详情 ›'))],
-        ()=>cardDetail(m),'shareCard');
-    return box;
+    return div('record pre',m.body||title);
 }
 function cardDetail(m) {
     const d=m.card.data||{}, k=m.card.kind;
     const labels={name:'名称',title:'标题',fishName:'鱼种',speciesName:'鱼种',lengthMm:'长度 (mm)',weightGrams:'重量 (g)',
         rarity:'稀有度',spotName:'钓点',regionName:'水域',price:'估值',target:'挑战目标',roomCode:'房间码',code:'编号',
-        hostName:'发起人',goldenCode:'邀请码',seasonId:'赛季',id:'分享编号',roomName:'房间名',authorName:'作者'};
+        hostName:'发起人',goldenCode:'黄金作物',seasonId:'种植季编号',id:'分享编号',roomName:'房间名',authorName:'作者',
+        previousBestMm:'此前最长 (mm)',cropName:'作物',ownerName:'农场主',subject:'画题',description:'说明'};
     const rows=Object.keys(labels).filter(key=>d[key]!=null&&typeof d[key]!=='object').map(key=>
         div('detailRow',span('muted',labels[key]),span('pre',txt(d[key]))));
     if(Array.isArray(d.board))rows.push(div('board',d.board.slice(0,16).map(v=>span('',txt(v)))));
-    modal(cardNames[k]||'消息卡片',[el('p','pre',m.body),...rows]);
+    modal(cardNames[k]||'消息卡片',[gameArt(k,d,m.body,true),el('p','pre',m.body),...rows]);
 }
 function packetInfo(d) {
     const received=Number(d.myAmount??d.claimedAmount??d.myClaim)||0;
@@ -167,7 +164,7 @@ function shareForm(c) {
     const kinds=Object.fromEntries(Object.entries(cardNames).slice(2));
     const choose=select(kinds), fields=div(''), note=input('选填',2000);
     const ref=input('本人可分享的编号',450);
-    const farmMode=select({default:'邀请访问我的农场',seasonId:'指定赛季',goldenCode:'指定邀请码'});
+    const farmMode=select({default:'邀请访问我的农场',seasonId:'分享本季作物',goldenCode:'分享黄金作物'});
     const target=input('请填写挑战目标',15,'','number');
     const board=input('16 个格子的数值，用空格或逗号隔开',300,'','textarea');
     async function catches(page=1) {
@@ -188,7 +185,7 @@ function shareForm(c) {
         ref.value=''; fields.replaceChildren();
         if(k==='farm.visit') {
             fields.append(field('邀请方式',farmMode));
-            if(farmMode.value!=='default')fields.append(field('赛季或邀请码',ref));
+            if(farmMode.value!=='default')fields.append(field('种植季编号或黄金作物代码',ref));
         } else if(k.endsWith('.challenge')) {
             fields.append(field(({ 'minesweeper.challenge':'通关秒数（最多三位小数）','snake.challenge':'苹果数（1 至 222）' })[k]||'挑战分数',target));
             if(k==='orchard.challenge')fields.append(field('果园棋盘',board));

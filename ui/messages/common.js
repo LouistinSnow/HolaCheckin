@@ -13,6 +13,7 @@ function api(action, args = {}) {
     });
 }
 port.addEventListener('message', ({data:r}) => {
+    if (r.sprites) {session.sprites=r.sprites;return;}
     if (r.dark !== undefined) document.documentElement.classList.toggle('dark', r.dark);
     if (r.active !== undefined) {
         session.active = r.active;
@@ -20,9 +21,11 @@ port.addEventListener('message', ({data:r}) => {
         return;
     }
     if (r.openMessage) {
-        visitNotification(r.openMessage);
+        if(r.openMessage.gameShare)openGameShare(r.openMessage.gameShare).catch(fail);
+        else visitNotification(r.openMessage);
         return;
     }
+    if (r.uploadProgress) { showUploadProgress(r.uploadProgress);return; }
     const task = requests.get(r.id);
     if (!task) return;
     requests.delete(r.id);
@@ -142,13 +145,18 @@ function pager(page,total, go) {
 }
 let dialogToken=0, saving=false;
 function dismiss() {
+    const d=$('dialog');
+    d.cleanup?.();
+    d.cleanup=null;
     dialogToken++;
     document.body.append($('toast'));
-    $('dialog').close();
-    $('dialog').replaceChildren();
+    d.close();
+    d.replaceChildren();
 }
 function modal(title, content, submit, action, danger=false) {
     const d=$('dialog');
+    d.cleanup?.();
+    d.cleanup=null;
     document.body.append($('toast'));
     const token=++dialogToken;
     const head=div('bar',el('h2','',title),tool('close','关闭',dismiss));

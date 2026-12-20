@@ -220,9 +220,60 @@ dialog>.bar{padding:16px 17px 12px 21px}
 .shareCard{text-align:left;width:100%;padding:11px;gap:13px}
 .shareCard .stack{gap:2px}
 .shareCard .strong{font-size:12px}
-.shareArt{width:81px;aspect-ratio:1.1;border-radius:9px;background:url('../scenes/makeup.png') right center/cover}
-.fishArt{background-image:url('../fishing_lake.png')}
-.farmArt{background-image:url('../scenes/farm.png')}
+.tools{flex-wrap:wrap}
+.tools .link{padding-inline:7px}
+.compose.dragging{border:2px dashed var(--green);background:var(--mint)}
+.bundleItem{display:block;padding:10px 0;border-bottom:1px solid var(--line)}
+label.bundleItem{display:flex;cursor:pointer}
+.bundleItem>.row+.row{margin-top:6px}
+.bundleItem input{accent-color:var(--green)}
+.sharePreview{max-height:31vh;margin-bottom:12px;border-radius:10px;padding:0 10px;background:var(--bg)}
+.sharePreview+.search+.results{max-height:24vh;margin-bottom:10px}
+.sharePreview .listRow,.search+.results .listRow{padding-block:7px}
+.gameArt{width:82px;height:76px;border-radius:11px;background:linear-gradient(135deg,#fff3d9,#ffd7b9);
+    background-size:cover;background-position:center;flex:none;display:grid;place-items:center;font-size:37px}
+.gameArt.aquatic{background-color:#d5f0f4;background-image:linear-gradient(135deg,#eafaff,#b3e9f1)}
+.gameArt.orchard{background-image:linear-gradient(135deg,#ebf8cb,#c1ebcf)}
+.gameArt.golden{box-shadow:inset 0 0 0 2px #daa145;background-image:linear-gradient(135deg,#fffbea,#ffdc86)}
+.gameArt.large{width:100%;height:172px;margin:0 auto 12px;font-size:68px}
+.gameArt canvas,.gameArt img{width:100%;height:100%;max-width:80px;max-height:74px;object-fit:contain;padding:5px}
+.gameArt.large :is(canvas,img){max-width:100%;max-height:166px}
+.gameScene{display:grid;place-items:center;width:100%;height:100%;border-radius:inherit}
+.gameScene.sky{background:radial-gradient(circle at 77% 23%,#fff8ca 0 9%,transparent 10%),
+    radial-gradient(ellipse at 83% 101%,#62bf91 0 20%,transparent 21%),
+    radial-gradient(ellipse at 18% 108%,#a3d85d 0 26%,transparent 27%),linear-gradient(#75c9f4,#e5fcff)}
+.gameScene.snake{background:radial-gradient(circle at 79% 21%,#eb6557 0 5%,transparent 6%),
+    repeating-conic-gradient(#d3efb3 0% 25%,#e2f4c2 25% 50%) 0/23px 23px}
+.gameScene.paint{background:radial-gradient(circle at 10% 83%,#f7b771 0 12%,transparent 13%),
+    radial-gradient(circle at 98% 16%,#f9a5ad 0 14%,transparent 15%),linear-gradient(130deg,#eddfff,#ddf7ff)}
+.gameScene.mines{grid-template-columns:repeat(4,1fr);gap:2px;padding:5px;color:#2d6350;font-size:11px;background:#97c6b3}
+.mines span{width:100%;height:100%;text-align:center;background:#e7f7e6;border-radius:3px;font-weight:600}
+.mines span:empty{background:#6eab91}
+.gameArt.large .mines{font-size:20px}
+.gameBoard{display:grid;grid-template-columns:repeat(4,1fr);gap:2px;font-size:10px;color:#6b3814}
+.gameBoard span{width:15px;height:15px;background:#fff9e5;border-radius:3px;text-align:center;overflow:hidden}
+.gameArt.large .gameBoard span{width:31px;height:31px;font-size:14px;line-height:31px}
+.bundleItem .gameArt{width:60px;height:54px;overflow:hidden;font-size:25px}
+.bundleItem .gameArt canvas{max-width:60px;max-height:54px}
+.mediaCard{width:clamp(120px,24vw,276px);padding:6px}
+.mediaCard.sticker{width:125px}
+.mediaCard .pre{padding:6px 8px}
+.mediaTile,.mediaPhoto,.stickerTile{width:100%;padding:0;overflow:hidden;border-radius:10px}
+.mediaPhoto{height:100%;display:grid;place-items:center;color:var(--muted);font-size:12px;background:var(--bg)}
+.mediaPhoto img{display:block;min-width:0;max-width:100%;min-height:0;max-height:100%;object-fit:contain}
+.mediaPhoto.full{height:auto;min-height:100px;margin:8px auto 12px;cursor:zoom-in}
+.mediaPhoto.full img{max-height:64vh;cursor:default}
+.mediaPreview{display:block;width:100%;max-height:29vh;object-fit:contain;margin-bottom:12px;border-radius:10px;background:var(--bg)}
+.mediaProgress{width:100%;height:6px;accent-color:var(--green)}
+.fileCard{width:clamp(188px,27vw,300px);padding:13px;text-align:left;gap:12px}
+.fileType{background:var(--mint);color:var(--green);font-weight:600;padding:14px 8px;border-radius:8px}
+.quotaBlock{border:1px solid var(--line);margin:10px 0;border-radius:12px;padding:12px}
+.quotaBlock>*+*{margin-top:6px}
+.stickerGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:12px}
+.stickerGrid .link{padding:0;font-size:12px}
+.stickerTile{aspect-ratio:1}
+.gameArt.fishArt{background-image:url('../fishing_lake.png')}
+.gameArt.farmArt{background-image:url('../scenes/farm.png')}
 .detailRow{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
 .board,.stats,.contacts,.medals,.contactInfo{display:grid;gap:12px}
 .board,.stats{grid-template-columns:repeat(4,1fr)}

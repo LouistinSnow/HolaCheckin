@@ -9,7 +9,7 @@ from core.settings import CheckinError, beijing_now, get_option, set_option
 
 OPTION = "MessageNotifications"
 DEFAULTS = dict(enabled=True, popup=True, desktop=False, sound=True, volume=50,
-                preview=True, quiet=False, start="22:00", end="08:00")
+                preview=True, golden=True, quiet=False, start="22:00", end="08:00")
 
 
 def valid(key, value):

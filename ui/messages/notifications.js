@@ -98,6 +98,7 @@ async function notificationSettings(initialChannel=null) {
         div('alertGroup',
             toggle('popup','应用内弹窗','前台显示 5 秒，点击打开消息'),
             toggle('desktop','允许桌面通知','后台或最小化时由 Windows 显示'),
+            toggle('golden','黄金收获提醒','本机托管发现黄金收藏增加时提醒'),
             toggle('preview','显示消息内容预览','关闭后仅显示新消息数量')),
         div('alertGroup',toggle('sound','提示音'),
             div('row soundLevel',range,value,preview)),

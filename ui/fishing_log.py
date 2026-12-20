@@ -108,6 +108,7 @@ class FishingLog:
         self.prev = self.app.button(footer, "上页", lambda: self.refresh(page=self.page - 1))
         self.all_button = self.app.button(footer, "全选本页", self.toggle_all)
         self.sale_button = self.app.button(footer, "出售所选", self.sell_selected, True)
+        self.share_button = self.app.button(footer, "分享渔获", self.share_catch)
         self.hint = label(footer, size=13, color=palette.SUB, width=1)
         self.spot_button = self.app.button(footer, "添加计划", self.plan_at_spot)
         self.progress = ttk.Progressbar(footer, mode="determinate", style="Guide.Horizontal.TProgressbar")
@@ -158,12 +159,13 @@ class FishingLog:
 
         section = self.section
         for widget in (self.summary, self.inventory_filter, self.filters, self.page_label, self.prev, self.next,
-                       self.all_button, self.sale_button, self.hint, self.spot_button, self.progress):
+                       self.all_button, self.sale_button, self.share_button, self.hint, self.spot_button, self.progress):
             widget.pack_forget()
         if section in ("history", "inventory"):
             self.next.pack(side="right")
             self.page_label.pack(side="right", padx=px(8))
             self.prev.pack(side="right")
+            self.share_button.pack(side="left", padx=(0, px(5)))
         if section == "inventory":
             choices(self.inventory_filter, ["全部稀有度", *rarities(home)] if home else ["全部稀有度"])
             self.inventory_filter.pack(side="right")
@@ -449,6 +451,19 @@ class FishingLog:
             self.app.notice.set("该钓点当前没有可选的鱼种。")
             return
         self.show_plans(selected, add=True)
+
+    def share_catch(self):
+        key = self.tree.selection()
+        row = self.log_rows.get(key[0]) if key else None
+        catch = row if self.section == "inventory" else (row or {}).get("catch")
+        if not catch or not catch.get("id") or row.get("practice"):
+            self.app.notice.set("请先选中一尾正式垂钓的渔获。")
+            return
+        fish = catch["fish"]
+        preview = dict(fishName=fish["name"], fishCode=fish["code"], rarity=fish.get("rarity"),
+                       lengthMm=catch["lengthMm"], weightGrams=catch["weightGrams"])
+        self.app.messaging.navigate({"gameShare": dict(kind="fishing.catch", title="分享我的渔获",
+                                                        data={"id": catch["id"]}, preview=preview)})
 
     def row_info(self, event):
         if not self.data or not self.tree.selection():

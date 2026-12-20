@@ -14,6 +14,7 @@ from core.farm import farm_enabled, farm_feed_offer, farm_land_offer, farm_time,
 from core.manual import action_preview, duration_text, order_shortages, steal_reason, trade_quantity
 from core.settings import BEIJING, FARM_MODES, CheckinError
 from ui.plots import PlotGrid, SeedGrid, status
+from ui.golden import GoldenFarm
 from ui.dpi import font, on_scale, px
 from ui.atlas_art import CROPS, thumbnail
 from ui.farm_details import OrderDetails, PatrolDetails, allocation_text, crop_icons
@@ -39,7 +40,7 @@ def stamp(value):
     return datetime.fromtimestamp(farm_time(value), BEIJING).strftime("%m-%d %H:%M") if value else "—"
 
 
-class FarmPanel:
+class FarmPanel(GoldenFarm):
     """托管状态和各个农场视图。"""
 
     def __init__(self, desktop, parent):
@@ -103,6 +104,7 @@ class FarmPanel:
         self.keyword, self.stock_type, self.last_refresh = "", "全部收成", 0
         self.search.set("")
         self.selected.clear()
+        self.reset_goldens()
         self.heading.set("果果农场")
         self.summary.set("")
         self.tip.set("")
@@ -167,6 +169,8 @@ class FarmPanel:
 
     def update_countdown(self):
         d = self.data
+        if self.section == "goldens" or self.section == "logs" and self.tree and self.tree.selection():
+            return
         if d and d["active"] and d["nextRun"] and not d["pending"]:
             left = max(0, int(d["nextRun"] - epoch_now()))
             timer = f"还有 {left//3600:02d}:{left//60%60:02d}:{left%60:02d}" if left else "等待后台检查"
@@ -328,7 +332,7 @@ class FarmPanel:
             )
         if d["pending"]:
             self.button("核对上次操作", self.reconcile, True, self.toolbar, "right")
-        section = {"plant": "inventory", "history": "orders", "breeding_logs": "breeding"}.get(self.section, self.section)
+        section = {"plant": "inventory", "goldens": "inventory", "history": "orders", "breeding_logs": "breeding"}.get(self.section, self.section)
         job = (s.get("breedingRoom") or {}).get("job")
         for key, name in SECTIONS.items():
             if key == "orders" and self.order_count:
@@ -560,6 +564,9 @@ class FarmPanel:
 
     def show_plots(self):
         """显示多选地块与当前允许的操作。无输入，无返回值。"""
+        self.button("分享农场", self.share_farm, parent=self.toolbar)
+        self.button("分享地块", self.share_plot, parent=self.toolbar)
+        self.button("黄金作物", self.open_goldens, parent=self.toolbar)
         self.selected.intersection_update(int(p["slot"]) for p in self.s["plots"])
         for title, cmd in (
             ("种植", "Plant"),
@@ -690,6 +697,7 @@ class FarmPanel:
         """按来源查看仓库，可按数量或全部可售数量出售。无输入，无返回值。"""
         for text in ("全部收成", "自种收成", "偷菜收成", "种子"):
             self.button(text, partial(self.stock, text), text == self.stock_type)
+        self.button("黄金收藏", self.open_goldens)
         if self.stock_type == "种子":
             self.button("去种植", self.choose_empty, side="right", enabled=self.manual)
             self.seed_table()
@@ -1233,12 +1241,14 @@ class FarmPanel:
             items = [r for r in items if "breed" in r["kind"].lower() or "育种" in r["kind"] + r["text"]]
         self.listing(
             [("date", "北京时间", 150), ("type", "类别", 150), ("text", "操作内容", 565)],
-            [(r, (stamp(r["createdUtc"]), r["kind"], r["text"])) for r in items],
+            [(r, (stamp(r["createdUtc"]), "黄金收获" if r["kind"] == "golden" else r["kind"], r["text"])) for r in items],
         )
         self.tree.bind("<<TreeviewSelect>>", self.log_detail)
+        if self.section == "logs" and self.log_category == "golden":
+            self.golden_log_tools(items)
 
     def filter_logs(self, category):
-        if not self.app.busy and category != self.log_category:
+        if not self.app.busy and (category != self.log_category or self.section != "logs"):
             self.log_category = category
             self.go("logs")
 

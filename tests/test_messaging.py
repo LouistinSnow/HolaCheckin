@@ -110,6 +110,7 @@ class MessagingTests(TestCase):
         for op, (verb, path, expected) in m.ROUTES.items():
             path = path if path.startswith("/") else "/api/messaging/" + path
             path = path.replace("{c}", "{id}").replace("{m}", "{id}" if op in ("readOne", "report") else "{messageId}")
+            path = path.replace("{u}", "{userId}").replace("{media}", "{mediaId}")
             auth, success, _ = CONTRACT["routes"][verb + " " + path]
             self.assertEqual(auth, m.module_for(op))
             self.assertEqual(success == "204:-", expected is bool)
@@ -127,7 +128,10 @@ class MessagingTests(TestCase):
         args = {"c":"room", "m":"msg", "body":{"operationId":"e"*32}}
         for op, (_, _, kind) in m.ROUTES.items():
             if kind is bool and op not in m.CHANNEL_FIELDS:
-                self.assertIs(m.perform(self.api, op, args), True)
+                sample = {"member": dict(c="room", u="person", body=dict(action="hide", value="true", joinedSequence=1, version=0)),
+                          "sticker": dict(media="a"*32, body=dict(enabled=False)),
+                          "bundle": dict(c="room", body=dict(operationId="e"*32, sourceConversationId="g", messageIds=["m"]))}
+                self.assertIs(m.perform(self.api, op, sample.get(op, args)), True)
         with self.assertRaises(CheckinError):
             m.perform(self.api, "send", args)
 
