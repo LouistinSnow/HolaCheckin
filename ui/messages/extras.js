@@ -49,7 +49,7 @@ async function thread(c,m) {
         if(hiddenMember(c,item.senderId) && !c.expanded?.has(item.id))
             return btn(item.senderName+' 的发言已折叠，点击定位',()=>{dismiss();openChat(c.id,item.id);},'record');
         return btn([div('bar',span('strong',item.senderName),span('muted',stamp(item.createdAt,true))),
-            div('pre',item.body||cardNames[item.card?.kind]||'消息卡片')],()=>{dismiss();openChat(c.id,item.id);},'record');
+            div('pre',emojiParts(item.body||cardNames[item.card?.kind]||'消息卡片'))],()=>{dismiss();openChat(c.id,item.id);},'record');
     }
     await fetchMore();
     modal('回复串',[items,more],canSpeak(c)?'引用回复':null,()=>replyTo(m));
@@ -59,7 +59,7 @@ function searchLoaded(c) {
     const find=search('搜索已加载的消息',term=>{
         const matches=c.messages.filter(m=>(!hiddenMember(c,m.senderId)||c.expanded?.has(m.id)) &&
             m.body.toLowerCase().includes(term.toLowerCase()));
-        rows.replaceChildren(...matches.map(m=>btn([span('strong',m.senderName),span('trunc',m.body)],()=>{
+        rows.replaceChildren(...matches.map(m=>btn([span('strong',m.senderName),span('trunc',emojiParts(m.body))],()=>{
             dismiss();drawFeed(c,'keep',m.id);
         },'record')));
         if(!matches.length)rows.append(span('muted','未找到消息。可先加载更早的记录。'));
@@ -77,7 +77,7 @@ function forward(c,m) {
         },'listRow');
         return b;
     }));
-    modal('转发至',[div('trunc muted',m.body),list,note],'确认转发',async()=>{
+    modal('转发至',[div('trunc muted',emojiParts(m.body)),list,note],'确认转发',async()=>{
         requireThat(targets.size,'请选择会话。');
         for(const id of [...targets]) {
             await deliver('forward',id,{sourceConversationId:c.id,messageId:m.id,note:note.value||null});

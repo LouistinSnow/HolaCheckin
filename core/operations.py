@@ -8,6 +8,8 @@ from core.storage import open_db
 from core.checkin import Checkin
 from core.farm import operate_farm, run_farm_worker
 from core.fishing import operate_fishing
+from core.bistro import operate_bistro
+from core.settings import BISTRO_COMMANDS
 
 
 def operate(command, on_update=None, **inputs):
@@ -23,6 +25,8 @@ def dispatch(command, on_update=None, **inputs):
 
     on_update 为可选列表回调。返回一条或 N 条计划记录，内部排程命令无返回值。
     """
+    if command in BISTRO_COMMANDS or command == "_bistro-run":
+        return operate_bistro(command, **inputs)
     if command == "_farm-run":
         return run_farm_worker()
     if command in FARM_COMMANDS:

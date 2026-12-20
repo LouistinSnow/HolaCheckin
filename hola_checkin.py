@@ -83,6 +83,7 @@ def cli_parser():
     cultivate = commands.add_parser("cultivate", help="提交当前账号的今日耕种")
     commands.add_parser("farm-status", help="读取果果农场状态和自动设置")
     commands.add_parser("fishing-status", help="只读查询果果渔场和托管状态")
+    commands.add_parser("bistro-status", help="只读查询果果小馆营业情况和托管状态")
     for operation in (enable, enable_day, preview, wallet, statement, cultivate):
         operation.add_argument("--allow-http", action="store_true", help=argparse.SUPPRESS)
     return parser
@@ -151,8 +152,12 @@ def main(argv=None):
         from ui.webhost import HERE, host_path
         from ui.account_card import SKINS, WALLET, designs, resource
         from ui.atlas_art import CROPS, FISH, thumbnail
+        from ui.bistro_art import PLATES, portrait
+        from ui.bistro_hearth import kitchen
 
         github_tls_context()  # 在打包时就发现证书资源遗漏或损坏。
+        if kitchen((110, 62)).getbbox() is None:
+            return 2
         with closing(open_db(":memory:")) as db:
             db.execute("SELECT id FROM plans").fetchall()
         root = tk.Tk()
@@ -173,12 +178,19 @@ def main(argv=None):
         root.destroy()
         assets = [GUIDE_PATH, ICON_PATH, *(HERE / "messages" / name for name in
                   ("index.html", "style.css", "common.js", "notifications.js", "chat.js", "cards.js", "people.js", "extras.js",
-                   "conversation.js", "games.js", "media.js",
+                   "conversation.js", "games.js", "media.js", "emojis.js",
                    "appearance.js", "skins/artwork.js", "skins/bubbles.css", "skins/cards.css", "skins/portraits.css"))]
+        emoji_dir = HERE / "messages" / "emoji"
+        stills = list(emoji_dir.glob("*-still.webp"))
+        if len(stills) != 12:
+            return 2
+        assets.extend(stills)
+        assets.extend(path.with_name(path.name.replace("-still.webp", ".webp")) for path in stills)
         colors, faces, portraits = designs()
         if not colors or not faces or not portraits:
             return 2
-        if any(not thumbnail(sprite, 48, 36).getbbox() for sprite in (*CROPS.values(), *FISH.values())):
+        sprites = (*CROPS.values(), *FISH.values(), *PLATES.values(), portrait("shi"), portrait("rare", True))
+        if any(not thumbnail(sprite, 48, 36).getbbox() for sprite in sprites):
             return 2
         assets.extend(WALLET / (key + ".webp") for key in colors)
         # 校验单文件包中是否包含 WebP 解码器和各类装扮。
@@ -190,10 +202,10 @@ def main(argv=None):
                           ("HolaView.exe", "Microsoft.Web.WebView2.WinForms.dll",
                            "Microsoft.Web.WebView2.Core.dll", "WebView2Loader.dll"))
         return 0 if all(item.is_file() for item in assets) else 2
-    worker = argv[0] in {"_run", "_farm-run", "_fishing-run"}
+    worker = argv[0] in {"_run", "_farm-run", "_fishing-run", "_bistro-run"}
     try:
         if worker:
-            if argv[0] in {"_farm-run", "_fishing-run"}:
+            if argv[0] in {"_farm-run", "_fishing-run", "_bistro-run"}:
                 operate(argv[0])
             else:
                 operate("_run", plan_id=argv[1], revision=int(argv[2]))

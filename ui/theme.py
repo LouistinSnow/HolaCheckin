@@ -69,6 +69,10 @@ def configure_styles(root):
             selectbackground=[("readonly", palette.PAPER)],
             selectforeground=[("readonly", palette.INK)],
         )
+    for name in ("Bistro.TCombobox", "Bistro.TEntry"):
+        style.configure(name, bordercolor=palette.PAPER, lightcolor=palette.PAPER,
+                        darkcolor=palette.PAPER, padding=(0, px(1)))
+        style.map(name, bordercolor=[("focus", palette.PAPER)], background=[("active", palette.PAPER)])
     style.configure(
         "Treeview",
         rowheight=px(43),
@@ -246,7 +250,7 @@ def row_hover(tree):
 class Navigation:
     """顶部导航与标签页，页面切换保留输入状态。"""
 
-    def __init__(self, header, body, items, on_change, *, pinned=None):
+    def __init__(self, header, body, items, on_change, *, pinned=None, order=None):
         """pinned 按页号指定独立的顶栏容器，保持页面索引和选中状态统一。"""
         self.pages, self.buttons = [], []
         self.current, self.on_change = None, on_change
@@ -281,6 +285,12 @@ class Navigation:
                 self.features.append(button)
                 self.feature_names[button] = text
             self.pages.append(tk.Frame(body, bg=palette.BG))
+        if order:
+            # 导航顺序与稳定页号分开，保留托盘和通知点击时的原目标。
+            self.features = [self.buttons[i][0] for i in order]
+            for button in self.features:
+                button.master.pack_forget()
+                button.master.pack(side="left", fill="y", padx=6)
         header.bind("<Configure>", self.fit_features, add="+")
         self.select(0)
         on_scale(header, self.fit_features)

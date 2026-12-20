@@ -104,12 +104,49 @@ function gameCard(m,preview=false) {
         ...text.map((line,i)=>div(i?'muted pre':'strong pre',line)))];
     return preview?div('shareCard row',content):btn(content,()=>cardDetail(m),'shareCard');
 }
+async function bistroImage(share) {
+    const canvas=el('canvas'), photo=el('img');
+    canvas.width=960; canvas.height=448;
+    const g=canvas.getContext('2d');
+    requireThat(share.image?.startsWith('data:image/png;base64,'),'小馆插图不可用。');
+    photo.src=share.image;
+    await photo.decode();
+    g.fillStyle='#174533';g.fillRect(0,0,960,448);
+    g.fillStyle='#ffe2aa';g.font='bold 28px "Microsoft YaHei"';
+    g.fillText('Hola   /   果果小馆',55,78);
+    g.fillStyle='#fffdf3';g.font='bold 51px "Microsoft YaHei"';
+    g.fillText(share.title,52,161,540);
+    g.font='30px "Microsoft YaHei"';g.fillStyle='#dcf3e5';
+    share.lines.slice(0,3).forEach((s,i)=>g.fillText(s,56,243+i*58,530));
+    g.fillStyle='#ffffff';g.beginPath();g.arc(766,224,146,0,Math.PI*2);g.fill();
+    g.save();g.clip();g.drawImage(photo,620,78,292,292);g.restore();
+    return canvas;
+}
+
 async function openGameShare(share) {
-    requireThat(['farm.visit','fishing.catch'].includes(share.kind),'不支持此分享。');
+    requireThat(['farm.visit','fishing.catch','bistro.report'].includes(share.kind),'不支持此分享。');
     const wait=modal('分享给好友或群聊',div('muted','正在读取会话…'));
+    wait.independentOfHistory=true;
     const inbox=await syncInbox();
     if(!wait.isConnected || !session.active)return;
     if(!inbox){wait.replaceChildren(span('muted','无法读取会话，请检查 chat 权限再试。'));return;}
+    if(share.kind==='bistro.report') {
+        const canvas=await bistroImage(share);
+        if(!wait.isConnected || !session.active)return;
+        canvas.className='bistroReport';
+        const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+        requireThat(blob?.size,'未能生成小馆分享图。');
+        if(!wait.isConnected || !session.active)return;
+        return chooseTarget('分享小馆图片',[canvas,div('muted','下一步核对额度与配文，确认上传后才会发送。')],
+            async(target,note)=>{
+                requireThat(!uploads.has(target.id),'请先处理该会话的待发附件。');
+                dismiss();
+                await openChat(target.id);
+                requireThat(current?.id===target.id && canSpeak(current) &&
+                    String(current.joinedSequence)===String(target.joinedSequence),'会话已变化，请重新选择。');
+                await stageFile(current,new File([blob],'Hola-Bistro.png',{type:'image/png'}),'image',note||'');
+            },true);
+    }
     const preview=gameCard({body:share.title,card:{kind:share.kind,data:share.preview}},true);
     chooseTarget('分享给好友或群聊',[preview,div('muted','预览来自当前快照，发送内容以站点生成的卡片为准。')],
         (target,note)=>deliver('card',target.id,{kind:share.kind,data:share.data,note},target));

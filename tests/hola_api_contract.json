@@ -1,6 +1,8 @@
 {
   "version": "2026-12-20",
   "routes": {
+    "GET /api/games/bistro": ["bistro", "200:BistroHome", "-"],
+    "POST /api/games/bistro/commands": ["bistro", "200:BistroResult", "BistroCommand"],
     "GET /api/badges/me": ["badges", "200:BadgePage", "-"],
     "GET /api/checkin/binding": ["checkin", "200:CheckInBindingItem|204:-", "-"],
     "GET /api/checkin/calendar": ["checkin", "200:CheckInCalendar", "-"],
@@ -91,6 +93,9 @@
     "/api/farm/logs": ["page", "category"]
   },
   "required": {
+    "BistroCommand": ["operationId", "action", "target"],
+    "BistroHome": ["serverUtc", "day", "balance", "tickets", "dishes", "unlocked", "openingGift", "skill", "heat", "memories"],
+    "BistroResult": ["succeeded", "message"],
     "BadgePage": ["userId", "isSelf", "revision", "series", "featured", "maxFeatured", "recentHistory"],
     "ChangeChatSticker": ["enabled"],
     "ChatFileItem": ["mediaId", "fileName", "bytes"],

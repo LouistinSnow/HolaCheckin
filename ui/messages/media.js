@@ -60,18 +60,19 @@ function asData(file) {
         reader.readAsDataURL(file);
     });
 }
-async function stageFile(c,file,kind) {
+async function stageFile(c,file,kind,caption=null) {
     if(!same(c))return;
     if(uploads.has(c.id))return uploadDialog(c,uploads.get(c.id));
     const box=modal('准备附件',div('muted','正在核对上传额度和文件限制…'));
+    box.independentOfHistory=caption!==null;
     let q;
     try {
         q=await api('quota');
         validateFile(file,kind,q);
         const data=await asData(file);
         if(!box.isConnected || !same(c))return;
-        const task={c:c.id,kind,q,data,name:file.name,size:file.size,operationId:nonce(),
-            replyToMessageId:quote?.id||null,joinedSequence:c.joinedSequence};
+        const task={c:c.id,kind,q,data,name:file.name,size:file.size,operationId:nonce(),note:caption,
+            replyToMessageId:caption!==null?null:quote?.id||null,joinedSequence:c.joinedSequence};
         uploads.set(c.id,task);
         uploadDialog(c,task);
     } catch(e) {
@@ -165,6 +166,7 @@ function uploadDialog(c,t) {
             throw e;
         } finally {t.busy=false;forget.disabled=false;}
     });
+    body.independentOfHistory=!t.replyToMessageId;
     $('dialog').cleanup=()=>{if(!t.attempted)uploads.delete(c.id);};
 }
 function mediaRef(m,d,kind='image') {
@@ -241,7 +243,7 @@ function mediaCard(c,m) {
     if(!Array.isArray(parts)||!parts.length)return fallback();
     const box=div('mediaCard '+kind);
     for(const part of parts){
-        if(typeof part?.text==='string')box.append(div('pre',part.text));
+        if(typeof part?.text==='string')box.append(div('pre',emojiParts(part.text,'inline')));
         else if(part?.mediaId) {
             const ref=mediaRef(m,part);
             const tile=btn(photo(ref),()=>fullImage(ref),'mediaTile');
@@ -249,7 +251,7 @@ function mediaCard(c,m) {
             box.append(tile);
         }
     }
-    if(d.caption)box.append(div('pre',d.caption));
+    if(d.caption)box.append(div('pre',emojiParts(d.caption,'inline')));
     return box.childElementCount?box:fallback();
 }
 function mediaActions(c,m,actions) {
@@ -262,7 +264,7 @@ function mediaActions(c,m,actions) {
 }
 async function stickerPanel(c) {
     const grid=div('stickerGrid');
-    const body=modal('收藏表情',[btn('添加本地图片',()=>selectFile(c,'sticker'),'subtle'),grid]);
+    const body=modal('表情',[emojiTabs(c,'收藏表情'),btn('添加本地图片',()=>selectFile(c,'sticker'),'subtle'),grid]);
     const rows=await api('stickers');
     if(!body.isConnected)return;
     if(!rows.length)grid.replaceChildren(span('muted','暂无收藏'));

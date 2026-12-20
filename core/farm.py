@@ -731,6 +731,7 @@ class Farm:
 
     def sell(self):
         """按来源隔离可售额度，订单交付后重读库存与预留量。"""
+        from core.bistro_store import protected
         code = self.spare_crop or self.config["crop"]
         sales = self.state.get("sales", {})
         eligible = [
@@ -738,6 +739,9 @@ class Farm:
             if sale["crop"] == code and key.startswith("spare:") == bool(self.spare_crop)
         ]
         if not eligible:
+            return
+        reserves = protected(self.api, "仓库")
+        if reserves.get("*"):
             return
         _, groups = self.inventory()
         for key, sale in eligible:
@@ -747,6 +751,12 @@ class Farm:
                 del sales[key]
                 continue
             while (quantity := self.sale_quantity(sale, groups)) > 0:
+                if reserves.get(code):
+                    group = groups.get(key.removeprefix("spare:"), {})
+                    free = int(group.get("quantity", 0)) - int(group.get("reservedQuantity", 0))
+                    quantity = min(quantity, free - reserves[code])
+                    if quantity <= 0:
+                        break
                 result = self.send(
                     "Sell",
                     feature="own",

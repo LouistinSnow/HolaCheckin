@@ -16,6 +16,90 @@ function harness(api=()=>{}) {
     return ctx;
 }
 const instant=Date.now();
+test('同步群聊历史撤回仍清除原文，保留战报各步弹窗，关闭包含原消息的预览',async()=>{
+    for(const independentOfHistory of [true,false]){
+        const ctx=harness(async(op)=>{
+            assert.equal(op,'recalls');
+            return [{messageId:'old',revision:'3',body:'消息已撤回'}];
+        });
+        const body={independentOfHistory},dialog={open:true,querySelector:()=>body};
+        ctx.$=id=>id==='dialog'?dialog:null;
+        ctx.dismiss=()=>{dialog.open=false;};
+        ctx.drawFeed=()=>{};
+        Object.assign(ctx.c,{recallCursor:'0',messages:[{id:'old',body:'原文'}]});
+        await ctx.syncRecalls(ctx.c,{joinedSequence:'3',recallRevision:3});
+        assert.equal(ctx.c.messages[0].body,'消息已撤回');
+        assert.equal(dialog.open,independentOfHistory);
+    }
+});
+test('有撤回记录的群聊可以从额度核对进入战报预览，用户确认后仅上传和发送一次',async()=>{
+    const calls=[];
+    const ctx=harness(async(op,args)=>{
+        calls.push({op,args});
+        if(op==='recalls')return [{messageId:'old',revision:String(calls.length)}];
+        if(op==='quota')return {usedCount:0,limitCount:3,usedBytes:0,limitBytes:1024,maxImageBytes:512};
+        if(op==='upload')return {mediaId:'c'.repeat(32)};
+        return true;
+    });
+    let body,submit;
+    const dialog={open:false,querySelector:()=>body};
+    const element=()=>({});
+    Object.assign(ctx,{
+        $:id=>id==='dialog'?dialog:null,drawFeed(){},afterSend(){},
+        div:element,field:element,el:element,span:element,btn:element,input:(_,n,value)=>({value}),
+        modal(title,parts,ok,action){
+            dialog.open=true;
+            submit=action;
+            body={isConnected:true};
+            return body;
+        },
+        dismiss(){dialog.cleanup?.();dialog.open=false;body.isConnected=false;},
+        async asData(){
+            await ctx.syncRecalls(ctx.c,{joinedSequence:3,recallRevision:2});
+            assert.equal(dialog.open,true);
+            return 'data:image/png;base64,YQ==';
+        }
+    });
+    ctx.c.recallCursor='0';
+    await ctx.stageFile(ctx.c,{name:'Hola-Bistro.png',size:1,type:'image/png'},'image','营业战报');
+    await ctx.syncRecalls(ctx.c,{joinedSequence:3,recallRevision:3});
+    assert.equal(dialog.open,true);
+    assert.deepEqual(calls.map(o=>o.op),['quota','recalls','recalls']);
+    await submit();
+    assert.deepEqual(calls.map(o=>o.op),['quota','recalls','recalls','upload','card']);
+    const {c,body:sent}=calls.at(-1).args;
+    assert.equal(c,'group');
+    assert.equal(sent.data.caption,'营业战报');
+    assert.equal(sent.expectedJoinedSequence,3);
+    assert.equal(sent.replyToMessageId,null);
+});
+test('小馆分享生成图文预览，切换会话或入群身份后不会暂存图片',async()=>{
+    const calls=[],labels=[],staged=[];
+    const ctx=harness(op=>calls.push(op));
+    const g=new Proxy({fillText:t=>labels.push(t)}, {get:(o,k)=>o[k]||(()=>{})});
+    const canvas={getContext:()=>g,toBlob:cb=>cb({size:148})};
+    let next;
+    Object.assign(ctx,{
+        modal:()=>({isConnected:true}),div:()=>({}),syncInbox:async()=>true,
+        el:kind=>kind==='canvas'?canvas:{decode:async()=>{}},
+        chooseTarget:(title,parts,send,picture)=>{assert.equal(picture,true);next=send;},
+        File:class{constructor(blobs,name,{type}){Object.assign(this,{name,type});}},
+        dismiss:()=>{},openChat:async()=>{},stageFile:(...args)=>staged.push(args)
+    });
+    const share={kind:'bistro.report',title:'小馆战报',lines:['招待 3 桌','净收益 12 果果'],image:'data:image/png;base64,eA=='};
+    await assert.rejects(ctx.openGameShare({...share,image:'https://example.invalid/test.png'}));
+    await ctx.openGameShare(share);
+    assert.deepEqual([canvas.width,canvas.height],[960,448]);
+    assert.deepEqual(labels.slice(1),[share.title,...share.lines]);
+    await assert.rejects(next({...ctx.c,joinedSequence:88},'附言'));
+    await assert.rejects(next({...ctx.c,id:'other'},'附言'));
+    assert.equal(staged.length,0);
+    await next(ctx.c,'附言');
+    assert.equal(staged.length,1);
+    assert.equal(staged[0][1].type,'image/png');
+    assert.deepEqual(staged[0].slice(2),['image','附言']);
+    assert.deepEqual(calls,[]);
+});
 const message=(i,other={})=>({id:'m'+i,sequence:i,createdAt:new Date(instant-1000).toISOString(),senderId:'mine',...other});
 test('撤回只限本人未满三分钟，排除红包、系统消息和禁言期',()=>{
     const {c,recallable}=harness();

@@ -46,6 +46,173 @@ class DesktopTests(TestCase):
         self.root.update_idletasks()
         self.addCleanup(self.app.close)
 
+    def bistro_setup(self):
+        from tests.test_bistro import KEY, Site
+        from core.bistro import Bistro
+        from core.bistro_store import Ledger, SCHEMA
+        import sqlite3
+
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript(SCHEMA)
+        self.enterContext(patch("core.bistro.binding", return_value=KEY))
+        bound = self.enterContext(patch("ui.bistro.binding", return_value=KEY))
+        navigate = self.enterContext(patch.object(self.app.messaging, "navigate"))
+        shop = Bistro(Site(), Ledger(db, KEY))
+        shop.read()
+        p = self.app.bistro
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        self.app.tabs.select(7)
+        self.root.update()
+        self.app.invoke.reset_mock()
+        p.render("bistro-view", shop.view())
+        self.root.update_idletasks()
+        return p, shop, bound, navigate
+
+    def test_bistro_stove_tracks_inputs_and_waits_for_manual_serving(self):
+        from tests.test_bistro import cooking
+        from ui.bistro_hearth import level
+        from ui.bistro_stove import Stove
+
+        p, _, _, _ = self.bistro_setup()
+        ticket = cooking(p.home)
+        with patch("ui.bistro_stove.time", return_value=p.server_time()) as now, \
+                patch("ui.bistro_stove.save_heat") as save, patch.object(p, "perform") as submit:
+            stove = Stove(p, ticket)
+            stove.offset = 0
+
+            def tick(delta):
+                now.return_value = stove.model.start + delta
+                if stove.timer:
+                    stove.win.after_cancel(stove.timer)
+                stove.step()
+
+            tick(-.5)
+            self.assertIn("预热", stove.countdown.cget("text"))
+            self.assertGreater(level(0), level(1000))
+            tick(.07)
+            low = stove.meter.strength
+            stove.space(None)
+            tick(.22)
+            self.assertGreater(stove.meter.strength, low)
+            stove.set_input("mouse", True)
+            stove.release(None)
+            self.root.update_idletasks()
+            self.assertEqual(stove.held, {"mouse"})
+            stove.set_input("mouse", False)
+            self.assertEqual(save.call_args.args[-1], [1, 4])
+            self.app.appearance.set("dark")
+            self.app.change_theme(save=False)
+            tick(.43)
+            self.assertEqual(stove.model.changes, [1, 4])
+            self.assertEqual(stove.progress.cget("bg_color"), d.palette.PAPER)
+            tick(7.2)
+            self.assertTrue(stove.serve.winfo_manager())
+            self.assertFalse(stove.press.winfo_manager())
+            self.assertIn("趁热", stove.countdown.cget("text"))
+            self.assertEqual(stove.meter.itemcget(stove.meter.layers["pin"], "state"), "hidden")
+            tick(16)
+            self.assertIsNone(stove.timer)
+            self.root.update_idletasks()
+            self.assertFalse(self.errors)
+            submit.assert_not_called()
+            stove.finish()
+            submit.assert_called_once_with("Serve", ticket, changes=[1, 4])
+
+    def test_bistro_sections_survive_table_switch_without_resizing(self):
+        from tests.test_bistro import KEY
+        p, shop, bound, navigate = self.bistro_setup()
+        for name in ("today", "recipes", "stock", "album", "stats", "history", "today"):
+            p.switch(name)
+            self.root.update_idletasks()
+            self.assertFalse(self.errors)
+            self.assertTrue(all(b.winfo_width() > 1 for b in p.buttons), name)
+        p.share_day()
+        share = navigate.call_args.args[0]["gameShare"]
+        self.assertEqual(share["kind"], "bistro.report")
+        self.assertTrue(share["image"].startswith("data:image/png;base64,"))
+        self.assertNotIn(KEY, str(share))
+        self.app.invoke.assert_not_called()
+        self.assertFalse(shop.api.posts)
+        bound.return_value = "different"
+        p.render("bistro-view", shop.view())
+        self.assertIsNone(p.data)
+
+    def test_bistro_settings_explain_switches_and_preserve_drafts(self):
+        from ui.bistro_settings import STRATEGY_HELP, SWITCHES, MAIN_HINT, STOCK_HINT
+        from core.bistro_rules import STRATEGIES
+        p, shop, _, _ = self.bistro_setup()
+        p.switch("recipes")
+        editor = p.settings()
+        self.root.update_idletasks()
+        self.assertEqual(editor.description.cget("text"), STRATEGY_HELP[editor.config["strategy"]])
+        self.assertCountEqual(editor.strategy.buttons, STRATEGIES)
+        for key, button in editor.strategy.buttons.items():
+            button.invoke()
+            self.assertGreater(button.cget("corner_radius"), 0)
+            self.assertEqual(editor.description.cget("text"), STRATEGY_HELP[key])
+        editor.values["cap"].set("37")
+        self.assertCountEqual(editor.switches, SWITCHES)
+        for stock in (False, True):
+            editor.tabs.buttons[editor.tabs.items[int(stock)]].invoke()
+            self.app.appearance.set("light" if stock else "dark")
+            self.app.change_theme(save=False)
+            self.root.update()
+            for key, switch in editor.switches.items():
+                if (key == "exclude") != stock:
+                    continue
+                self.assertTrue(switch.winfo_ismapped(), key)
+                switch.event_generate("<Enter>")
+                self.assertEqual(editor.hint.cget("text"), SWITCHES[key][1])
+                switch.event_generate("<Leave>")
+                self.assertEqual(editor.hint.cget("text"), (STOCK_HINT if stock else MAIN_HINT)[1])
+        editor.tree.selection_set("wheat")
+        self.root.update()
+        editor.values["exclude"].set(True)
+        editor.qty.set("3")
+        editor.apply()
+        editor.tabs.step(-1)
+        self.assertEqual(editor.values["cap"].get(), "37")
+        self.assertEqual(editor.strategy.value, STRATEGIES[-1])
+        self.assertFalse(shop.cfg["keep"])
+        self.app.invoke.assert_not_called()
+        editor.save(False)
+        command = self.app.invoke.call_args
+        self.assertEqual(command.args, ("bistro-settings",))
+        self.assertFalse(command.kwargs["enable"])
+        cfg = command.kwargs["config"]
+        self.assertEqual((cfg["cap"], cfg["keep"], cfg["exclude"]), (37, {"wheat": 3}, ["wheat"]))
+        self.assertFalse(self.errors)
+
+    def test_bistro_manual_switch_preview_and_rounded_details(self):
+        from ui.notices import show_details
+        from ui.theme import Action
+        p, shop, _, _ = self.bistro_setup()
+        p.home["openingGift"] = False
+        p.prepare(p.home["tickets"][0])
+        self.root.update()
+        controls = p.window.winfo_children()
+        switch = next(w for w in controls if isinstance(w, tk.Checkbutton))
+        quote = next(w for w in controls if isinstance(w, tk.Label) and "预计净收益" in w.cget("text"))
+        before = quote.cget("text")
+        switch.event_generate("<Enter>")
+        self.assertTrue(any("关闭后改为进货" in w.cget("text") for w in controls if isinstance(w, tk.Label)))
+        switch.invoke()
+        self.assertNotEqual(quote.cget("text"), before)
+        p.close_dialog()
+        editor = p.settings(stock=True)
+        self.assertIs(editor.page, editor.stock)
+        p.close_dialog()
+        details = show_details(self.root, "营业详情", "只读内容")
+        buttons = [b for w in details.winfo_children() for b in w.winfo_children() if isinstance(b, Action)]
+        self.assertCountEqual([b.cget("text") for b in buttons], ["复制全文", "关闭"])
+        self.assertTrue(all(b.cget("corner_radius") > 0 for b in buttons))
+        details.destroy()
+        self.app.invoke.assert_not_called()
+        self.assertFalse(shop.api.posts)
+        self.assertFalse(self.errors)
+
     def guide_setup(self):
         self.app.origin = "https://example.invalid"
         self.addCleanup(setattr, self.app, "origin", "")
@@ -365,7 +532,7 @@ class DesktopTests(TestCase):
         balance = app.balance_badge
         self.assertIs(account.master.master, balance.master)
         self.assertEqual([item.cget("text") for item in app.tabs.features],
-                         ["定时签到", "历史补签", "果果农场", "果果渔场", "消息中心", "排行榜"])
+                         ["定时签到", "历史补签", "果果农场", "果果渔场", "果果小馆", "消息中心", "排行榜"])
         for ratio, width, amount in ((1, 940, 123456789), (1.25, 940, 16255), (1.5, 1100, 9999)):
             with patch.object(dpi, "window_scale", return_value=ratio):
                 dpi.set_scale(root, ratio)
@@ -436,6 +603,42 @@ class DesktopTests(TestCase):
             self.assertEqual(len(refresh), 1)
             refresh[0].invoke()
             self.assertEqual(app.invoke.call_args.args[0], "farm-view")
+        self.assertFalse(self.errors)
+
+    def test_farm_navigation_and_sharing_during_automation(self):
+        farm, data = self.app.farm, example()
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        self.app.tabs.select(2)
+        data["active"] = True
+        farm.target = ("plots", 1, None)
+        farm.render("farm-view", data)
+        self.root.update()
+
+        nav = {b.cget("text"): b for b in farm.nav.pack_slaves()}
+        actions = {b.cget("text"): b for b in farm.actions.pack_slaves()}
+        self.assertEqual(list(nav).index("作物图鉴"), list(nav).index("仓库") + 1)
+        start = list(actions).index("一键收获")
+        self.assertEqual(list(actions)[start:start + 3], ["一键收获", "分享农场", "分享地块"])
+        self.assertEqual(actions["一键收获"].cget("state"), "disabled")
+        for button in farm.toolbar.pack_slaves() + farm.badge.master.pack_slaves():
+            self.assertNotIn(button.cget("text"), ("作物图鉴", "巡查详情", "黄金作物", "分享农场", "分享地块"))
+        with patch("ui.farm.PatrolDetails") as details:
+            farm.badge.event_generate("<Button-1>")
+            details.assert_called_once_with(farm)
+        with patch.object(self.app, "open_guide") as guide:
+            nav["作物图鉴"].invoke()
+            guide.assert_called_once_with("atlas")
+        with patch.object(self.app.messaging, "navigate") as share:
+            actions["分享农场"].invoke()
+            self.assertEqual(share.call_args.args[0]["gameShare"]["data"], {})
+            farm.selected = {2}
+            actions["分享地块"].invoke()
+            self.assertEqual(share.call_args.args[0]["gameShare"]["data"], {"seasonId": "2"})
+        nav["仓库"].invoke()
+        farm.render("farm-view", data)
+        next(b for b in farm.actions.pack_slaves() if b.cget("text") == "黄金收藏").invoke()
+        self.assertEqual(self.app.invoke.call_args.kwargs["section"], "goldens")
         self.assertFalse(self.errors)
 
     def test_fishing_selection_and_start(self):

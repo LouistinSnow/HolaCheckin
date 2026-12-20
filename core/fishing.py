@@ -428,7 +428,11 @@ class Fishing:
         if catch:
             message = f"钓获 {catch['fish']['name']} · {catch['weightGrams']} 克 · {catch['price']} 果果"
             if config and config["sell"] and self.active() and not receipt.get("alreadyProcessed"):
-                if protected_catch(self.home, config, catch):
+                from core.bistro_store import protected
+                reserves = protected(self.api, "鱼篓")
+                if reserves.get("*") or reserves.get(catch["fish"].get("code")):
+                    message += " · 小馆预留，已保留"
+                elif protected_catch(self.home, config, catch):
                     message += " · 稀有度保护，已保留"
                 elif sale_offer(catch):
                     self.post("Sell", id=catch["id"], expectedSale={"quantity": 1, "amount": int(catch["price"])})

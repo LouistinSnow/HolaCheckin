@@ -1,11 +1,10 @@
 """两行以内的状态栏摘要与可复制的原始消息。"""
 
 import tkinter as tk
-from tkinter import ttk
 from tkinter.scrolledtext import ScrolledText
 
 from ui.dpi import font, on_scale, px
-from ui.theme import label, palette
+from ui.theme import Action, label, palette
 
 
 def show_details(root, title, message):
@@ -29,9 +28,9 @@ def show_details(root, title, message):
         win.clipboard_append(message)
         copy_btn.configure(text="已复制")
 
-    copy_btn = ttk.Button(controls, text="复制全文", command=copy)
+    copy_btn = Action(controls, "复制全文", copy)
     copy_btn.pack(side="left")
-    ttk.Button(controls, text="关闭", command=win.destroy, style="Primary.TButton").pack(side="right")
+    Action(controls, "关闭", win.destroy, True).pack(side="right")
     return win
 
 

@@ -65,6 +65,8 @@ def _retint(widget, colors):
             keys = ("fg_color", "bg_color", "hover_color", "border_color", "text_color", "text_color_disabled")
         elif isinstance(widget, ctk.CTkLabel):
             keys = ("bg_color", "fg_color", "text_color")
+        elif isinstance(widget, ctk.CTkProgressBar):
+            keys = ("fg_color", "bg_color", "border_color", "progress_color")
         elif isinstance(widget, ctk.CTkFrame):
             keys = ("fg_color", "bg_color", "border_color")
         else:
@@ -78,7 +80,7 @@ def _retint(widget, colors):
             # CTk 会给原生父容器的实例绑定回调，可能引用已被农场刷新销毁的按钮。
             # 直接调用控件类的实现，再沿实际存在的子控件逐个换色。
             type(widget).configure(widget, **updates)
-        if isinstance(widget, (ctk.CTkButton, ctk.CTkLabel)):
+        if isinstance(widget, (ctk.CTkButton, ctk.CTkLabel, ctk.CTkProgressBar)):
             return
     for child in widget.winfo_children():
         _retint(child, colors)

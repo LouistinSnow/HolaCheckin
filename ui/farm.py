@@ -10,6 +10,7 @@ from tkinter import simpledialog, ttk
 from PIL import ImageTk
 
 from core.api import page_info
+from core.bistro_store import inventory_plan
 from core.farm import farm_enabled, farm_feed_offer, farm_land_offer, farm_time, load_farm_settings, waterable
 from core.manual import action_preview, duration_text, order_shortages, steal_reason, trade_quantity
 from core.settings import BEIJING, FARM_MODES, CheckinError
@@ -62,12 +63,6 @@ class FarmPanel(GoldenFarm):
         self.badge.pack(side="left", padx=12)
         self.badge.configure(cursor="hand2")
         self.badge.bind("<Button-1>", self.show_run_status)
-        self.atlas_button = Action(head, "作物图鉴", lambda: self.app.open_guide("atlas"))
-        self.atlas_button.configure(border_width=0, fg_color="#30654e", text_color="white", hover_color="#387960")
-        self.atlas_button.pack(side="left")
-        self.patrol_button = Action(head, "巡查详情", self.show_run_status)
-        self.patrol_button.configure(border_width=0, fg_color="#30654e", text_color="white", hover_color="#387960")
-        self.patrol_button.pack(side="left", padx=(px(8), 0))
         self.patrol = self.allocation_window = None
         card = panel(parent, 12)
         card.shell.pack(fill="both", expand=True)
@@ -91,6 +86,8 @@ class FarmPanel(GoldenFarm):
     def clear(self):
         """清空原账号所有地块、订单、访问对象和种植选择。无输入，无返回值。"""
         self.data, self.tree, self.section, self.page = None, None, "plots", 1
+        self.bistro_changed = False
+        self.bistro_items = {}
         self.last_notice = ""
         self.owner, self.suggest, self.shortage = None, None, 0
         self.shop_list = False
@@ -274,6 +271,8 @@ class FarmPanel(GoldenFarm):
             return
         self.section, self.page, self.owner = self.target
         self.data, self.s = data, data["snapshot"]
+        self.bistro_changed = False
+        self.bistro_items, _ = inventory_plan("仓库")
         if self.section == "logs":
             self.log_category = data.get("category", "all")
         if self.section == "neighbors" and not self.owner:
@@ -301,10 +300,8 @@ class FarmPanel(GoldenFarm):
             not d["active"] and not d["pending"] and s["rules"]["enabled"] and not s["rules"]["readOnly"]
         )
         self.heading.set(f"果果农场   Lv. {s['level']}")
-        badge = (
-            "● 自动托管中 · 详情" if d["active"] else ("● 托管已暂停 · 手动操作" if farm_enabled(d["config"]) else "● 手动操作")
-        )
-        self.badge.configure(text=badge, fg="#adf7c8" if d["active"] else "#ffe19c")
+        status_text = "自动托管中" if d["active"] else ("托管已暂停 · 手动操作" if farm_enabled(d["config"]) else "手动操作")
+        self.badge.configure(text=f"● {status_text} · 详情", fg="#adf7c8" if d["active"] else "#ffe19c")
         self.button("刷新", self.refresh, parent=self.toolbar, side="right")
         if not s["opened"]:
             self.summary.set("请先在 Hola 网页开通果果农场。")
@@ -340,6 +337,8 @@ class FarmPanel(GoldenFarm):
             if key == "breeding" and job and farm_time(job["readyUtc"]) <= farm_time(s["serverUtc"]):
                 name += " · 可领"
             self.button(name, partial(self.go, key), key == section, self.nav)
+            if key == "inventory":
+                self.button("作物图鉴", lambda: self.app.open_guide("atlas"), parent=self.nav)
         dog = farm_feed_offer(s)
         summary = (
             f"经验 {s['experience']} / {s['nextLevelExperience'] or '满级'}    ·    "
@@ -564,9 +563,6 @@ class FarmPanel(GoldenFarm):
 
     def show_plots(self):
         """显示多选地块与当前允许的操作。无输入，无返回值。"""
-        self.button("分享农场", self.share_farm, parent=self.toolbar)
-        self.button("分享地块", self.share_plot, parent=self.toolbar)
-        self.button("黄金作物", self.open_goldens, parent=self.toolbar)
         self.selected.intersection_update(int(p["slot"]) for p in self.s["plots"])
         for title, cmd in (
             ("种植", "Plant"),
@@ -576,6 +572,8 @@ class FarmPanel(GoldenFarm):
             ("一键收获", "HarvestAll"),
         ):
             self.button(title, partial(self.plot_action, cmd), cmd == "Plant", enabled=self.manual)
+        self.button("分享农场", self.share_farm)
+        self.button("分享地块", self.share_plot)
         for title, cmd in (("喂狗", "FeedDog"), ("升级土地", "UpgradeSoil"), ("开垦地块", "Expand")):
             self.button(title, partial(self.land, cmd), side="right", enabled=self.manual)
         grid = self.grid = PlotGrid(self.content, self.s, self.selected, self.selection_note)
@@ -584,6 +582,12 @@ class FarmPanel(GoldenFarm):
         scroll.pack(side="right", fill="y")
         grid.pack(fill="both", expand=True)
         self.selection_note()
+        if self.bistro_items:
+            gaps = [f"{v['name']} × {int(v['amount']) - int(v['available'])}" for v in self.bistro_items.values()
+                    if int(v["amount"]) > int(v["available"])]
+            if gaps:
+                label(self.bottom, "小馆建议补种　" + "、".join(gaps), 12, palette.GOLD,
+                      wraplength=px(780), justify="left").pack(side="left")
 
     def selection_note(self):
         """显示所选地块和操作提示。无输入，无返回值。"""
@@ -714,7 +718,7 @@ class FarmPanel(GoldenFarm):
             (
                 g,
                 (
-                    g["crop"]["name"],
+                    g["crop"]["name"] + (" · 小馆" if g["crop"]["code"] in self.bistro_items else ""),
                     "邻居采摘" if g["stolen"] else "自种",
                     g["quantity"],
                     g.get("reservedQuantity", 0),
@@ -772,6 +776,11 @@ class FarmPanel(GoldenFarm):
                     action="Sell", group=(g["crop"]["code"], price, g["stolen"]), all=all_units, quantity=qty
                 )
             )
+        linked = inventory_plan("仓库")[0]
+        names = {linked[j["group"][0]]["name"] for j in intents if j["group"][0] in linked}
+        if names and not self.app.dialog.askyesno("小馆用料提醒", "小馆待客需要" + "、".join(sorted(names)) +
+                                                 "。仍要继续手动出售预览吗？", parent=self.root):
+            return
         self.transact(*intents)
 
     def toggle_shop(self):

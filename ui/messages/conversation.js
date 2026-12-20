@@ -48,13 +48,13 @@ function bundleRows(items) {
         return div('bundleItem',div('row',avatar(item,28),span('grow trunc strong',item.senderName),
             el('time','',stamp(item.createdAt,true))),
             div('row',kind && gameKinds.has(kind)?gameArt(kind,item.card?.data||{},item.body):null,
-                div('grow pre',item.body||cardNames[kind]||'消息卡片',
+                div('grow pre',emojiParts(item.body||cardNames[kind]||'消息卡片'),
                     (Array.isArray(item.details)?item.details:[]).map(line=>div('muted pre',txt(line))))));
     }));
 }
 function bundleCard(m) {
     const items=Array.isArray(m.card.data?.items)?m.card.data.items.filter(Boolean).slice(0,20):[];
-    return btn([span('strong green',m.body||'聊天记录'),...items.slice(0,3).map(x=>span('trunc',x.senderName+'　'+x.body)),
+    return btn([span('strong green',m.body||'聊天记录'),...items.slice(0,3).map(x=>span('trunc',x.senderName+'　',emojiParts(x.body))),
         span('muted',`共 ${items.length} 条　查看记录 ›`)],()=>modal('聊天记录 · 只读',bundleRows(items)),'record');
 }
 function chooseBundle(c,m) {
@@ -64,7 +64,7 @@ function chooseBundle(c,m) {
         if(!bundleEligible(row) || (hiddenMember(c,row.senderId) && !c.expanded?.has(row.id)))continue;
         const check=el('input');check.type='checkbox';check.checked=ids.has(row.id);
         const option=el('label','row bundleItem',check,div('grow',div('bar',span('strong trunc',row.senderName),
-            el('time','',stamp(row.createdAt,true))),div('pre',row.body||cardNames[row.card?.kind])));
+            el('time','',stamp(row.createdAt,true))),div('pre',emojiParts(row.body||cardNames[row.card?.kind]))));
         check.onchange=()=>{
             if(check.checked && ids.size>=20){check.checked=false;notify('一次最多选择 20 条。');return;}
             if(check.checked)ids.add(row.id);else ids.delete(row.id);
@@ -85,8 +85,8 @@ function chooseBundle(c,m) {
 }
 
 // 选择目标后重新读取详情，确认框绑定这一次入群序号，原样重试时仍用原请求。
-function chooseTarget(title,preview,send) {
-    const note=input('可选，将随卡片另发一条文字消息',2000);
+function chooseTarget(title,preview,send,picture=false) {
+    const note=input(picture?'可选，作为图片配文':'可选，将随卡片另发一条文字消息',2000);
     const list=div('scroll results'), chosen=div('muted','选择一个私聊或群聊。');
     let target,revision=0;
     function render(term='') {
@@ -109,7 +109,7 @@ function chooseTarget(title,preview,send) {
         if(!rows.length)list.append(span('muted','没有可用会话，请先在消息中心发起聊天。'));
     }
     const body=modal(title,[div('sharePreview scroll',preview),search('搜索会话',render),list,chosen,field('附言',note)],
-        '确认发送',async()=>{
+        picture?'下一步':'确认发送',async()=>{
             requireThat(target && session.active,'请在前台选择有效会话。');
             const dest=target;
             try {await send(dest,note.value.trim()||null);}
@@ -117,6 +117,8 @@ function chooseTarget(title,preview,send) {
                 if(/入群信息/.test(err.message)){target=null;chosen.textContent=err.message;render();}
                 throw err;
             }
+            // 图片这一步只是准备预览，发送成功后由附件流程刷新会话。
+            if(picture)return;
             if(body.isConnected) {
                 dismiss();
                 await openChat(dest.id);
@@ -124,6 +126,7 @@ function chooseTarget(title,preview,send) {
             }
             syncInbox();
         });
+    body.independentOfHistory=picture;
     render();
 }
 function hiddenMember(c,id) {

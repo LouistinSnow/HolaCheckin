@@ -9,7 +9,6 @@ const otherMember = c => session.me ? c.members.find(p=>!self(p.userId)) :
 const silenced = c => group(c) && c.members?.some(p=>self(p.userId) && Date.parse(p.silencedUntil)>Date.now());
 const canSpeak = c => !c.closed && !c.blocked && !silenced(c) && (!c.adminOnly || +c.myRole>0);
 const same = (c) => session.section==='chat' && c===current;
-const textEmojis = ['😀','😂','🥰','😎','🤩','🥹','🤔','🙌','👍','💚','🎉','🌱','🍎','🐟','🎣','🌙'];
 
 function drawList() {
     const list=$('chatList');
@@ -23,7 +22,7 @@ function drawList() {
         for(const c of filtered) {
             const unread=+c.unreadMentions>0?'[有人@我] ':'';
             const title=div('bar',span('strong trunc',c.name),el('time','',stamp(c.updatedAt)));
-            const bottom=div('bar',span('muted trunc',span('gold',unread),c.preview||'还没有消息'),
+            const bottom=div('bar',span('muted trunc',span('gold',unread),emojiParts(c.preview||'还没有消息')),
                 c.muted?icon('off',14):null,badge(c.muted?c.unreadMentions:c.unread));
             contents.push(btn([avatar(c,43,group(c)),div('grow',title,bottom)],()=>openChat(c.id),
                 'listRow'+(current?.id===c.id?' current':''),c.name));
@@ -50,12 +49,15 @@ function replyTo(msg) {
     if (!draftInput?.isConnected || !canSpeak(current)) return;
     quote=msg;
     replyBox.replaceChildren();
-    if(msg) replyBox.append(span('trunc grow','回复 '+msg.senderName+'　'+msg.body),tool('close','取消引用',()=>replyTo(null)));
+    if(msg) replyBox.append(span('trunc grow','回复 '+msg.senderName+'　',emojiParts(msg.body)),tool('close','取消引用',()=>replyTo(null)));
     replyBox.hidden=!msg;
     if(msg) draftInput.focus();
 }
 function insertText(text) {
-    draftInput.setRangeText(text,draftInput.selectionStart,draftInput.selectionEnd,'end');
+    const {selectionStart:start,selectionEnd:end,maxLength}=draftInput;
+    requireThat(draftInput.value.length-(end-start)+text.length<=maxLength,'消息已达到长度限制，请先删减文字。');
+    draftInput.setRangeText(text,start,end,'end');
+    draftInput.dispatchEvent(new Event('input'));
     draftInput.focus();
 }
 function mentionMenu(c) {
@@ -69,21 +71,23 @@ function quoteButton(q, c) {
     if (!q) return null;
     if(hiddenMember(c,q.senderId) && q.available && !c.expanded?.has(q.messageId))
         return btn('被引用的发言已折叠，点击查看',()=>{(c.expanded??=new Set()).add(q.messageId);drawFeed(c);},'quote trunc');
-    const b=btn(q.available? q.senderName+'　'+q.preview : '原消息不可见',()=>openChat(c.id,q.messageId),'quote trunc');
+    const b=btn(q.available?[q.senderName+'　',...emojiParts(q.preview)]:'原消息不可见',()=>openChat(c.id,q.messageId),'quote trunc');
     b.disabled=!q.available;
     return b;
 }
 function textContent(msg) {
     const text=txt(msg.body), box=div('pre');
+    const mode=superEmojis.has(text.trim())?'single':'inline';
+    // 提及位置按站点原文的 UTF-16 偏移量切分，随后再将非提及部分换成图片。
     let pos=0;
     for(const m of msg.mentions||[]) {
         const start=+m.start, end=start+Number(m.length);
         if(start>=pos && end>start && end<=text.length) {
-            box.append(text.slice(pos,start),el('mark','',text.slice(start,end)));
+            box.append(...emojiParts(text.slice(pos,start),mode),el('mark','',text.slice(start,end)));
             pos=end;
         }
     }
-    box.append(text.slice(pos));
+    box.append(...emojiParts(text.slice(pos),mode));
     return box;
 }
 function messageNode(c,m) {
@@ -190,7 +194,7 @@ function chatHeader(c) {
 }
 function composer(c) {
     if(!canSpeak(c)) return div('noticeLine',c.closed?'会话已关闭':c.blocked?'已屏蔽。可在会话设置中解除。':silenced(c)?'当前处于群内禁言期间。':'当前仅管理员可以发言。');
-    const face=tool('smile','插入表情',()=>modal('表情',div('inline',textEmojis.map(e=>btn(e,()=>{dismiss();insertText(e);},'emoji')))));
+    const face=tool('smile','插入表情',()=>emojiPanel(c));
     const draft=drafts.get(c.id);
     draftInput=input('发消息…',2000,draft?.text||'','textarea');
     draftInput.onkeydown=e=>{
@@ -204,7 +208,7 @@ function composer(c) {
         btn([icon('packet',17),'红包'],()=>packet(c),'link red'),
         group(c)?btn([icon('poll',17),'投票'],()=>pollForm(c),'link'):null,
         btn([icon('share',17),'分享'],()=>shareForm(c),'link'),...mediaTools(c));
-    const box=div('compose',replyBox,tools,draftInput,
+    const box=div('compose',replyBox,tools,draftPreview(draftInput),draftInput,
         div('bar',span('muted','Enter 发送，Shift + Enter 换行'),send));
     attachFiles(c,box,draftInput);
     if(draft?.quote) requestAnimationFrame(()=>{if(same(c))replyTo(draft.quote);});
@@ -342,7 +346,9 @@ async function syncRecalls(c,summary) {
         }
         if(c.recallCursor===before)return;
         removeRecalled(c);
-        if($('dialog').open)dismiss();
+        // 群聊首次打开会补读历史撤回。关闭可能展示原文的弹窗，保留独立生成的战报和附件。
+        const dialog=$('dialog');
+        if(dialog.open && !dialog.querySelector('.modalbody')?.independentOfHistory)dismiss();
         drawFeed(c);
     }
 }
@@ -393,6 +399,7 @@ async function sendText(c) {
     await deliver('send',c.id,{body,replyToMessageId:quote?.id||null});
     if(editor.value===body) {
         editor.value='';
+        editor.dispatchEvent(new Event('input'));
         if(drafts.get(c.id)?.text===body)drafts.delete(c.id);
     }
     afterSend(c);

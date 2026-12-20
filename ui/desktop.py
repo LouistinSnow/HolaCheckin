@@ -25,6 +25,7 @@ from core.settings import (
     STATUS,
     FARM_COMMANDS,
     FISHING_COMMANDS,
+    BISTRO_COMMANDS,
     FRUIT_COMMANDS,
     CheckinError,
     beijing_now,
@@ -51,6 +52,7 @@ from ui.dpi import font, on_scale, px, resize_window
 from ui.notices import NoticeBar, show_details
 from ui.farm import FarmPanel
 from ui.fishing import FishingPanel
+from ui.bistro import BistroPanel
 from ui.messaging import MessagePanel
 from ui.tray import SystemTray
 from ui.leaderboards import Leaderboards
@@ -185,11 +187,11 @@ class Desktop(WalletPage):
         body = tk.Frame(root, bg=palette.BG)
         on_scale(body, lambda: body.configure(padx=px(18)))
         body.pack(fill="both", expand=True, pady=(12, 0))
-        self.tabs = Navigation(features, body, ["定时签到", "历史补签", "果果农场", "果果账户", "果果渔场", "消息中心", "排行榜"],
-                               self.on_tab, pinned={3: account})
-        normal, makeup, farm, fruit, fishing, messaging, rankings = self.tabs.pages
+        self.tabs = Navigation(features, body, ["定时签到", "历史补签", "果果农场", "果果账户", "果果渔场", "消息中心", "排行榜", "果果小馆"],
+                               self.on_tab, pinned={3: account}, order=(0, 1, 2, 4, 7, 5, 6))
+        normal, makeup, farm, fruit, fishing, messaging, rankings, bistro = self.tabs.pages
         self.tab_kinds = dict(zip(map(str, self.tabs.pages),
-                                  ("normal", "makeup", "farm", "fruit", "fishing", "messaging", "rank")))
+                                  ("normal", "makeup", "farm", "fruit", "fishing", "messaging", "rank", "bistro")))
         selected = get_option("DraftSlots", ",".join(SLOT_NAME)).split(",")
         self.normal_slots = {slot: tk.BooleanVar(root, slot in selected) for slot in SLOT_NAME}
         self.normal_switches = {}
@@ -206,6 +208,7 @@ class Desktop(WalletPage):
         self.add_fruit_page(wallet)
         self.farm = FarmPanel(self, farm)
         self.fishing = FishingPanel(self, fishing)
+        self.bistro = BistroPanel(self, bistro)
         action = "exit" if get_option("CloseAction", "tray") == "exit" else "tray"
         self.close_action = tk.StringVar(root, action)
         self.tray = SystemTray(self)
@@ -271,7 +274,11 @@ class Desktop(WalletPage):
         """切换页面时按需加载农场和最近账单状态。无输入，无返回值。"""
         self.notice.set("")
         self.messaging.set_visible(self.active_kind() == "messaging")
-        if self.active_kind() == "farm" and not self.farm.data and self.origin and token_for(self.origin):
+        if self.active_kind() == "bistro":
+            self.bistro.open()
+            return
+        if (self.active_kind() == "farm" and not self.busy and (not self.farm.data or self.farm.bistro_changed)
+                and self.origin and token_for(self.origin)):
             self.farm.refresh()
         elif self.active_kind() == "fishing":
             self.fishing.open()
@@ -822,7 +829,7 @@ class Desktop(WalletPage):
             self.fishing.update_buttons()
         if command == "fishing-practice":
             self.notice.set("免费练习中，正在按实际时间抛竿、等候咬钩和收线…")
-        elif command not in ("list", "farm-view", "fishing-view"):
+        elif command not in ("list", "farm-view", "fishing-view", "bistro-view"):
             self.notice.set("处理中…")
         future = self.executor.submit(self.execute_and_list, command, inputs)
         self.root.after(75, self.finish, future, command)
@@ -832,7 +839,8 @@ class Desktop(WalletPage):
 
         返回 (操作结果, N 条计划)。
         """
-        standalone = command in FRUIT_COMMANDS or command in FARM_COMMANDS or command in FISHING_COMMANDS
+        standalone = (command in FRUIT_COMMANDS or command in FARM_COMMANDS or command in FISHING_COMMANDS
+                      or command in BISTRO_COMMANDS)
         if not standalone:
             inputs["history_limit"] = self.history_limit
         result = operate(command, on_update=self.updates.put if observe else None, **inputs)
@@ -871,6 +879,9 @@ class Desktop(WalletPage):
         self.fishing.update_buttons()
         try:
             result, rows = future.result()
+            if command in BISTRO_COMMANDS:
+                self.bistro.render(command, result)
+                return
             if command in FISHING_COMMANDS:
                 self.fishing.render(command, result)
                 return
@@ -881,6 +892,8 @@ class Desktop(WalletPage):
                 self.finish_fruit(command, result)
                 return
         except (CheckinError, ValueError, OSError, sqlite3.Error, KeyError, TypeError) as exc:
+            if command in BISTRO_COMMANDS:
+                self.bistro.failed(command, str(exc))
             if command in FISHING_COMMANDS:
                 self.fishing.failed(command, str(exc))
             self.notice.set(str(exc))
@@ -970,6 +983,7 @@ class Desktop(WalletPage):
             return
         self.messaging.tick()
         self.farm.check_goldens()
+        self.bistro.tick()
         if self.busy:
             return
         self.update_fruit_buttons()
@@ -1219,7 +1233,7 @@ class Desktop(WalletPage):
             return
         token = simpledialog.askstring(
             "设置令牌",
-            "签到、账户、农场和渔场分别使用 checkin、fruit、farm、fishing。\n"
+            "签到、账户、农场、渔场和小馆分别使用 checkin、fruit、farm、fishing、bistro。\n"
             "消息中心使用 chat 读写，通知与装扮使用 notice、shop，排行榜需要 rank 读取权限。\n"
             "建议授予 profile 读取权限，用于核对通讯录身份和区分本人消息。",
             show="●",
@@ -1272,6 +1286,7 @@ class Desktop(WalletPage):
         self.clear_fruit_view()
         self.farm.clear()
         self.fishing.clear()
+        self.bistro.clear()
         self.messaging.clear()
         self.rankings.clear()
         self.current_makeup = None
@@ -1279,6 +1294,8 @@ class Desktop(WalletPage):
         self.refresh()
         self.load_startup_wallet()
         self.messaging.set_visible(self.active_kind() == "messaging")
+        if self.active_kind() == "bistro":
+            self.bistro.open()
         if self.active_kind() == "fruit":
             self.load_profile()
         elif self.active_kind() == "fishing":

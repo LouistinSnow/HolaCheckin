@@ -176,6 +176,23 @@ dialog>.bar{padding:16px 17px 12px 21px}
 .actionGrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 0}
 .actionGrid button{border:1px solid var(--line)}
 .emoji{font-size:20px;padding:5px}
+.bistroReport{display:block;width:100%;max-height:min(178px,22vh);object-fit:contain;margin:0 auto 8px}
+.superEmoji{display:inline-block;vertical-align:middle;width:1.55em;height:1.55em;max-width:100%;line-height:1}
+.superEmoji img{display:block;width:100%;height:100%;object-fit:contain}
+.superEmoji.single{display:block;width:112px;height:auto;aspect-ratio:1;margin:auto}
+.superEmoji.inline{width:2.15em;height:2.15em;margin:1px 2px}
+.superEmoji.draft{width:34px;height:34px;margin-inline:2px}
+.emojiDraft{font-size:13px;padding:3px 6px;border-radius:8px;background:var(--bg)}
+.emojiDraft::before{content:'预览';font-size:12px;color:var(--muted);margin-right:10px}
+.superGrid,.commonGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+.superChoice{flex-direction:column;gap:3px;padding:5px 0;font-size:12px;border-radius:12px}
+.superChoice:hover:not(:disabled),.superChoice:focus-visible{background:var(--mint);color:var(--green)}
+.superEmoji.choice{width:clamp(43px,11vh,66px);height:auto;aspect-ratio:1}
+.commonGrid{grid-template-columns:repeat(9,minmax(0,1fr));gap:3px}
+.commonGrid .emoji{padding:4px 0}
+.emojiHint{margin:11px 0 0;text-align:center}
+.modalbody:has(.superGrid,.commonGrid){padding-bottom:14px}
+.compose:has(.emojiDraft:not([hidden]))+.moreMessages{margin-bottom:40px}
 @media(max-height:575px){
     dialog:has(.alertSettings)>.bar{padding-top:10px;padding-bottom:6px}
     .modalbody:has(.alertSettings){padding-bottom:10px}

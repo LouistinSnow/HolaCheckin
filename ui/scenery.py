@@ -14,6 +14,7 @@ SCENES = {
     "normal": ("scenes/schedule.png", "#07494b", 4.85, .32),
     "makeup": ("scenes/makeup.png", "#172854", 4.15, .06),
     "farm": ("scenes/farm.png", "#164533", 4.40, .52),
+    "bistro": ("scenes/bistro.png", "#204737", 4.10, .52),
     "cultivation": ("scenes/cultivation.png", "#edf8f1", 3, .5),
     "fishing": ("fishing_lake.png", "#073e43", 4.55, .5),
 }

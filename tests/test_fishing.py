@@ -628,6 +628,13 @@ class FishingTests(TestCase):
         self.run_job()
         self.assertNotIn("Sell", self.actions)
 
+    def test_bistro_reserves_block_auto_sale_even_with_no_rarity_filters(self):
+        self.start(sell=True, protected=[])
+        with patch("core.bistro_store.protected", return_value={"rainbow": 1}) as protected:
+            self.run_job()
+            self.assertTrue(protected.called)
+            self.assertNotIn("Sell", self.actions)
+
     def test_sale_only_current_catch_and_same_body_on_reconcile(self):
         self.start(sell=True, protected=[])
         self.site.lost = "Sell"

@@ -778,6 +778,21 @@ class FarmTests(TestCase):
             scheduler.return_value.register_farm.assert_called_once_with(123)
             api.assert_not_called()
 
+    def test_sell_preserves_bistro_needs_on_top_of_order_reserves(self):
+        farm = self.farm
+        farm.config = dict(FARM_DEFAULTS, mode="crop", crop="carrot")
+        farm.state["sales"] = {"2:carrot": dict(crop="carrot", price=2, quantity=10, keep=4)}
+        groups = {"2:carrot": dict(quantity=12, reservedQuantity=5)}
+        with patch.object(farm, "inventory", return_value=(None, groups)), \
+                patch.object(farm, "send", return_value={"succeeded": True}) as send, \
+                patch("core.bistro_store.protected", return_value={"*": 1}) as protected:
+            farm.sell()
+            send.assert_not_called()
+            protected.return_value = {"carrot": 2}
+            farm.sell()
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(send.call_args.kwargs["quantity"], 5)
+
     def test_harvest_sell_and_replant(self):
         """整轮指定作物模式只卖本轮收获，并保留订单预留和旧库存，再用原有种子播种。无输入，无返回值。"""
         farm = self.farm

@@ -221,6 +221,8 @@ class FishingLog:
             self.tree.column(col, width=px(width), minwidth=px(50), stretch=True)
         self.tree.delete(*self.tree.get_children())
         self.log_rows, self.icons = {}, {}
+        from core.bistro_store import inventory_plan
+        self.bistro_items = inventory_plan("鱼篓")[0] if section == "inventory" else {}
         data = self.data["page"] if self.data else {}
         home = self.data["snapshot"] if self.data else None
         self.log_controls(home)
@@ -304,6 +306,8 @@ class FishingLog:
         selectable = bool(sale_offer(item))
         checked = selectable and item["id"] in self.checked_fish
         state = "已选中" if checked else "可出售" if selectable else "已锁定" if item.get("locked") else "不可售"
+        if fish.get("code") in self.bistro_items:
+            state += " · 小馆"
         values = (f"{fish.get('rarity') or '未知'}  ·  {item['weightGrams']} g", f"{item['price']} 果果", state)
         tags = ["marked"] if checked else ["stripe"] if int(key) % 2 else []
         if key in self.lock_buttons:
@@ -440,6 +444,8 @@ class FishingLog:
         names = "、".join(f"{name} × {count}" for name, count in counts.items())
         amount = sum(int(c["price"]) for c in selected)
         prompt = f"出售所选 {len(selected)} 尾，预计获得 {amount:,} 果果？\n\n{names}\n\n手动出售不受稀有度保护，售出后无法撤销。"
+        if any(c["fish"].get("code") in self.bistro_items for c in selected):
+            prompt += "\n小馆待客需要其中的渔获，手动出售会减少可用食材。"
         account, page = self.data["account"], self.page
         if self.app.dialog.askyesno("确认出售渔获", prompt, parent=self.root):
             self.app.invoke("fishing-sell", account=account, page=page, selected=[sale_offer(c) for c in selected])

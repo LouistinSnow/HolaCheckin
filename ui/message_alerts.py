@@ -130,15 +130,18 @@ class MessageAlerts:
             self.navigate(destination)
 
     def golden(self, items, action):
-        self.dismiss()
-        self.golden_callback = action
         title = "农场 · 黄金收获"
         body = "、".join(f"{r['name']} × {r['quantity']}" for r in items) if self.settings["preview"] else "黄金收藏有更新"
+        self.activity(title, body, action, items[0]["code"] if self.settings["preview"] else None)
+
+    def activity(self, title, body, action, crop=None):
+        self.dismiss()
+        self.golden_callback = action
         if self.settings["sound"] and self.settings["volume"]:
             self.auto_sound = self.sound(self.settings["volume"])
         if windows.foreground(self.root):
             if self.settings["popup"]:
-                self.show_popup(title, body, items[0]["code"] if self.settings["preview"] else None)
+                self.show_popup(title, body, crop)
         elif self.settings["desktop"]:
             if not self.desktop.show(title, body, self.open) and self.settings["popup"]:
                 self.deferred = (title, body)
