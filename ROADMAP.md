@@ -158,6 +158,6 @@ v1.5.5 已按预计成熟时间调度，考虑了邻居浇水提前成熟和在�
 
 - [ ] **开发前**　更新受影响的接口摘要与测试样例。保留用户原有配置和计划。检查切站、切账号、权限不足及 [HTTP 308 站点地址变更](https://github.com/LouistinSnow/HolaCheckin/issues/1)，禁止把令牌自动转发到重定向地址。
 - [ ] **回归**　执行 `python -B -m unittest discover -s tests` 和 `node --test tests/test*.js`。新增用例覆盖成功、权限不足、业务失败、限流和结果未知。真实站点验证优先只读，扣费、发消息或改变作物状态使用模拟回执。
-- [ ] **打包**　同步应用版本、说明与标签，运行 `./build.ps1`。从 ZIP 解压后核对 EXE 版本，并在 Windows 运行 `--self-test`、`--self-test --messages`、`--self-test --tray`。
+- [ ] **打包**　同步应用版本、说明与标签，运行 `./build.ps1`。按[项目偏好中的 Windows 临时目录排查步骤](AGENTS.md)将 ZIP 解压到普通用户目录，核对 EXE 版本和 SHA-256，再运行 `--self-test`、`--self-test --messages`、`--self-test --tray`。
 - [ ] **发布后**　核对正式 Release、`HolaCheckin-Windows.zip` 的大小与 SHA-256、[线上签名清单](https://louistinsnow.github.io/HolaCheckin/latest.json) 的版本及 Ed25519 签名。旧版应发现新版，当前版应显示已是最新。用隔离副本验证下载、替换、启动和失败回退。
 - [ ] **清单异常时**　若 Pages 部署失败且重跑出现同名附件冲突，从 `main` 独立触发 [签名清单工作流](.github/workflows/update-pages.yml)。用正式清单地址复验，再核对 GitHub API 备用通道。单独运行 `--self-test --check-updates` 成功只表示取得可校验附件，仍需确认具体版本。
