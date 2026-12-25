@@ -8,7 +8,7 @@ import json
 from time import monotonic, time as epoch_now
 from uuid import uuid4
 
-from core import goldens
+from core import breeding, bistro_store, goldens
 from core.settings import (
     APP_PREFERENCES,
     BEIJING,
@@ -17,6 +17,7 @@ from core.settings import (
     FARM_TASK,
     FARM_ROOT,
     FARM_DEFAULTS,
+    FARM_MODES,
     FARM_RECHECK_SECONDS,
     origin_setting,
     identity_key,
@@ -56,8 +57,23 @@ def farm_time(value):
 
 
 def farm_enabled(config):
-    """判断是否需要农场后台任务。config 为单个账号的设置字典，返回无量纲布尔值。"""
-    return config["mode"] != "off" or config["feed"] or config["steal"]
+    """保存过的三种模式都需要后台收菜。全局暂停由 active 控制。"""
+    return bool(config) and config.get("mode") in FARM_MODES
+
+
+def sale_scope(config):
+    """旧订单只卖已登记的补种季，显式开启后可卖交单剩余的新收成。"""
+    mode = config["mode"]
+    if "sell" in config:
+        return mode if config["sell"] is True else ""
+    if mode == "orders":
+        return "spare" if config.get("spareCrop") else ""
+    return "crop" if mode == "crop" else ""
+
+
+def sale_prefix(scope):
+    # 沿用指定作物和补种的历史账本键，其他模式各自隔离。
+    return "" if scope == "crop" else scope + ":"
 
 
 def order_sizes(snapshot, board):
@@ -306,6 +322,7 @@ class Farm:
             "account": self.account,
             "snapshot": self.snapshot,
             "config": self.config,
+            "configured": farm_enabled(self.state.get("config")),
             "status": self.state.get("status", ""),
             "nextRun": self.state.get("nextRun", 0),
             "lastRun": self.state.get("lastRun", 0),
@@ -339,8 +356,12 @@ class Farm:
             data.update(seeds=seeds, produce=list(groups.values()))
         if section == "goldens":
             data["golden"] = goldens.details(self.snapshot, self.read)
-        if section == "breeding" and self.snapshot.get("breedingRoom"):
-            data["seeds"] = self.inventory()[0] if not self.snapshot["breedingRoom"].get("job") else []
+        if section in ("breeding", "options") and self.snapshot.get("breedingRoom"):
+            # 手动领取只依赖任务编号，不要求仓库可读。
+            with_seeds = section == "options" or not self.snapshot["breedingRoom"].get("job") or (
+                data["active"] and breeding.plan(self.config).get("crop"))
+            data["seeds"] = self.inventory()[0] if with_seeds else []
+            data["breedingDaily"] = breeding.daily(self.state, self.snapshot["serverUtc"])
         if section == "orders":
             data["board"] = self.read("orders")
             data["allocation"] = order_plan(self.snapshot, data["board"], self.state.get("sparePlots", {}))
@@ -471,6 +492,8 @@ class Farm:
         action = command["action"]
         self.journal.receipt(command, pending, result)
         if result["succeeded"]:
+            if pending["feature"] == "breeding":
+                breeding.record(self, action, pending["guard"], result)
             if pending["feature"] == "own":
                 if action == "Harvest":
                     self.totals["收获"] += int(result.get("quantity") or 0)
@@ -548,11 +571,13 @@ class Farm:
         self.send(current["action"], guard=current, slots=[current["slot"]] if "slot" in current else [], **fields)
         self.refresh()
 
-    def sale_quantity(self, sale, groups):
-        """计算可售量。sale 为一组收成额度，groups 为自种库存组，返回标量作物个数。"""
+    def sale_quantity(self, sale, groups, reserves):
+        """首次提交和重试都保护原库存、订单及本机小馆的预留。"""
+        if reserves.get("*"):
+            return 0
         group = groups.get(f"{sale['price']}:{sale['crop']}", {})
         current = int(group.get("quantity", 0))
-        reserved = int(group.get("reservedQuantity", 0))
+        reserved = int(group.get("reservedQuantity", 0)) + reserves.get(sale["crop"], 0)
         return max(0, min(100, sale["quantity"], current - max(sale["keep"], reserved)))
 
     def reconcile(self, automatic=False):
@@ -594,7 +619,12 @@ class Farm:
             self.refresh()
             return True
         same = True
-        if not feature or feature == "feed":
+        if feature == "breeding":
+            same = breeding.can_replay(self, body, guard, next_day(farm_time(self.snapshot["serverUtc"])), automatic)
+            if not same and automatic:
+                self.messages.append("育种条件已变化，未重送请求，请在农场核对上次操作。")
+                return False
+        elif not feature or feature == "feed":
             same = self.offer(action, guard.get("slot")) == guard
         elif action == "Water":
             current = self.water_candidates()
@@ -622,7 +652,9 @@ class Farm:
             _, groups = self.inventory()
             credit = pending["credit"]
             sale = self.state["sales"][credit["key"]]
-            same = self.sale_quantity(sale, groups) >= body["quantity"]
+            scope = sale_scope(self.config)
+            same = bool(scope and credit["key"] == f"{sale_prefix(scope)}{sale['price']}:{sale['crop']}"
+                        and self.sale_quantity(sale, groups, bistro_store.protected(self.api, "仓库")) >= body["quantity"])
             if not same:
                 sale["quantity"] = max(0, sale["quantity"] - body["quantity"])
                 if not sale["quantity"]:
@@ -663,7 +695,8 @@ class Farm:
                 self.messages.append("浇水未成功，下轮重新检查。")
 
     def harvest(self):
-        """分开收获订单和空地作物，同品种也不能将两者的回执混作可售数量。"""
+        """按可售范围和单价分开收获，只为已启用出售的自家新收成记账。"""
+        scope = sale_scope(self.config)
         now = farm_time(self.snapshot["serverUtc"])
         tracked = self.state.get("sparePlots", {})
         if tracked:
@@ -674,15 +707,15 @@ class Farm:
         ready = [
             plot
             for plot in self.snapshot["plots"]
-            if plot["crop"] and plot["matureUtc"] and farm_time(plot["matureUtc"]) <= now
+            if plot["unlocked"] and plot["crop"] and plot["matureUtc"] and farm_time(plot["matureUtc"]) <= now
         ]
         if not ready:
             return
         groups = defaultdict(list)
         for plot in ready:
             crop = plot["crop"]
-            sale = self.config["mode"] == "crop" and crop["code"] == self.config["crop"]
-            if self.spare_crop and crop["code"] == self.spare_crop:
+            sale = scope in ("off", "orders") or scope == "crop" and crop["code"] == self.config["crop"]
+            if scope == "spare" and crop["code"] == self.spare_crop:
                 sale = bool(plot.get("seasonId")) and tracked.get(str(plot["slot"])) == plot["seasonId"]
             key = (crop["code"], int(crop["unitPrice"])) if sale else None
             groups[key].append(plot)
@@ -695,8 +728,7 @@ class Farm:
                 crop, price = sale_key
                 key = f"{price}:{crop}"
                 before = int(inventory.get(key, {}).get("quantity", 0))
-                if self.spare_crop:
-                    key = "spare:" + key
+                key = sale_prefix(scope) + key
                 old = self.state.get("sales", {}).get(key, {})
                 quantity = min(old.get("quantity", 0), max(0, before - old.get("keep", 0)))
                 # 只售本模式确认收到的作物，保留该分组原有库存。
@@ -731,32 +763,30 @@ class Farm:
 
     def sell(self):
         """按来源隔离可售额度，订单交付后重读库存与预留量。"""
-        from core.bistro_store import protected
-        code = self.spare_crop or self.config["crop"]
+        scope = sale_scope(self.config)
+        if not scope:
+            return
+        prefix = sale_prefix(scope)
         sales = self.state.get("sales", {})
         eligible = [
             (key, sale) for key, sale in sales.items()
-            if sale["crop"] == code and key.startswith("spare:") == bool(self.spare_crop)
+            if key == f"{prefix}{sale['price']}:{sale['crop']}"
+            and (scope != "crop" or sale["crop"] == self.config["crop"])
+            and (scope != "spare" or sale["crop"] == self.spare_crop)
         ]
         if not eligible:
             return
-        reserves = protected(self.api, "仓库")
+        reserves = bistro_store.protected(self.api, "仓库")
         if reserves.get("*"):
             return
         _, groups = self.inventory()
         for key, sale in eligible:
-            group = groups.get(key.removeprefix("spare:"), {})
+            group = groups.get(key.removeprefix(prefix), {})
             sale["quantity"] = min(sale["quantity"], max(0, int(group.get("quantity", 0)) - sale["keep"]))
             if not sale["quantity"]:
                 del sales[key]
                 continue
-            while (quantity := self.sale_quantity(sale, groups)) > 0:
-                if reserves.get(code):
-                    group = groups.get(key.removeprefix("spare:"), {})
-                    free = int(group.get("quantity", 0)) - int(group.get("reservedQuantity", 0))
-                    quantity = min(quantity, free - reserves[code])
-                    if quantity <= 0:
-                        break
+            while (quantity := self.sale_quantity(sale, groups, reserves)) > 0:
                 result = self.send(
                     "Sell",
                     feature="own",
@@ -782,6 +812,11 @@ class Farm:
     def can_buy(self, crop):
         """判断作物是否可在商店购买。crop 为单条作物规则，返回无量纲布尔值。"""
         return self.snapshot["rules"]["purchasesEnabled"] and not (crop["orderOnly"] or crop.get("shopGift"))
+
+    def planting_stock(self):
+        """接单可行性与实际播种使用相同的原种预留规则。"""
+        seeds, _ = self.inventory()
+        return breeding.plantable(seeds, self.config, self.snapshot.get("breedingRoom"), self.snapshot["version"])
 
     def order_needs(self):
         """逐单交付、接下所有可完成的委托，返回按接单时间排序的（作物规则，缺少个数）序列。无输入。"""
@@ -841,7 +876,7 @@ class Farm:
                         < demand[i["crop"]["code"]] + int(i["quantity"])
                     ]
                     if missing and stocked is None:
-                        seeds, _ = self.inventory()
+                        seeds = self.planting_stock()
                         stocked = {b["crop"]["code"] for b in seeds if int(b["quantity"]) > 0}
                     if all(
                         self.can_plant(c)
@@ -916,7 +951,7 @@ class Farm:
             free = [p for p in free if p["slot"] in plan["slots"]]
         if not free or not needs:
             return not needs
-        seeds, _ = self.inventory()
+        seeds = self.planting_stock()
         complete = True
         guard = {"spareCrop": self.spare_crop} if spare else None
         for crop, need in needs:
@@ -966,7 +1001,7 @@ class Farm:
                 continue
             batch_id = purchased.get("seedBatchId")
             if not batch_id:
-                fresh, _ = self.inventory()
+                fresh = self.planting_stock()
                 batch_id = next(
                     (
                         batch["id"]
@@ -988,9 +1023,13 @@ class Farm:
     def own_crops(self):
         """按当前模式收获并完成交付或出售，再播种。无输入，无返回值。"""
         self.harvest()
+        if self.config["mode"] == "off":
+            if sale_scope(self.config):
+                self.sell()
+            return
         if self.config["mode"] == "orders":
             needs = self.order_needs()
-            if self.spare_crop and self.orders_ready:
+            if self.orders_ready and sale_scope(self.config):
                 self.sell()
             complete = self.plant(needs)
             if self.spare_crop and self.orders_ready and complete:
@@ -1003,7 +1042,8 @@ class Farm:
                 else:
                     self.messages.append("空地作物不可用，请重新选择。")
         else:
-            self.sell()
+            if sale_scope(self.config):
+                self.sell()
             needs = [
                 (crop, None)
                 for crop in self.snapshot["rules"]["crops"]
@@ -1015,6 +1055,13 @@ class Farm:
     def wake(self, when, reason):
         if when:
             self.wake_times.append((when, reason))
+
+    def auto_breeding(self):
+        breeding.run(self, next_day(farm_time(self.snapshot["serverUtc"])))
+
+    def breeding_due(self, now):
+        job = (self.snapshot.get("breedingRoom") or {}).get("job")
+        return bool(breeding.plan(self.config) and job and farm_time(job["readyUtc"]) <= now)
 
     def auto_feed(self):
         """看门狗的守护期结束后购粮喂食一次。无输入，无返回值。"""
@@ -1051,7 +1098,7 @@ class Farm:
             self.journal.observe("self", dict(own=True, owner="自家", slot=p["slot"], season=season,
                 name=p["crop"]["name"], mature=mature, advance=water_advance(p, s["rules"]) if mature > now else 0,
                 checks=checks, protected=farm_time(p.get("protectedUntilUtc")), available=mature+2 if mature else 0,
-                reason=reason if self.config["mode"] != "off" else "未托管种植", at=epoch_now()))
+                reason=reason, at=epoch_now()))
 
     def neighbor_due(self, neighbor, now, attempted):
         """同一份候选时刻用于唤醒和巡查明细。绝对复查点不随每次访问递归拆分。"""
@@ -1221,15 +1268,14 @@ class Farm:
 
     def record_status(self):
         """只保存最近一轮，摘要后附各笔回执，详情窗口可查看全文。"""
-        units = {"收获": "个", "售出": "个", "出售收入": "果果", "购种支出": "果果"}
+        units = {"收获": "个", "售出": "个", "出售收入": "果果", "购种支出": "果果",
+                 "育种支出": "果果", "开始育种": "次", "育种领取": "次", "新增种子": "颗"}
         summary = " · ".join(f"{k} {n} {units.get(k, '块')}" for k, n in self.totals.items() if n)
         if self.messages or summary:
             self.state["status"] = "\n".join(filter(None, [summary, *self.messages]))
         self.save()
 
     def next_crop(self):
-        if self.config["mode"] == "off":
-            return None
         return min((p for p in self.snapshot["plots"] if p["unlocked"] and p["crop"]),
                    key=lambda p: (farm_time(p.get("matureUtc")), int(p["slot"])), default=None)
 
@@ -1295,7 +1341,7 @@ class Farm:
         self.require_open()
         now = farm_time(self.snapshot["serverUtc"])
         plot, other = self.next_crop(), watch["other"]
-        if not plot or farm_time(plot.get("matureUtc")) <= now or (other and other[0] <= now):
+        if not plot or farm_time(plot.get("matureUtc")) <= now or (other and other[0] <= now) or self.breeding_due(now):
             return False
         self.plan_next(plot, other, checked=True)
         self.save()
@@ -1311,6 +1357,7 @@ class Farm:
         own = self.state.get("ownWake")
         crop = self.next_crop()
         visit_only = (scheduled and self.config["steal"] and not self.state.get("pending")
+                      and not self.breeding_due(now)
                       and not self.state.get("failures") and 0 < self.state.get("nextNeighbor", 0) <= now
                       and (not own or own[0] > now) and (not crop or farm_time(crop["matureUtc"]) > now))
         if visit_only:
@@ -1319,12 +1366,11 @@ class Farm:
                 self.wake(*own)
         else:
             self.state["ownEvents"] = []
-            if self.config["mode"] != "off":
-                actions.append(self.own_crops)
-            if farm_enabled(self.config):
-                actions.append(self.auto_water)
+            actions.extend((self.own_crops, self.auto_water))
             if self.config["feed"]:
                 actions.append(self.auto_feed)
+            if breeding.plan(self.config):
+                actions.append(self.auto_breeding)
         if self.config["steal"]:
             actions.append(self.neighbor_harvest)
         try:
@@ -1391,7 +1437,7 @@ def operate_farm(command, *, account=None, config=None, expected=None, jobs=None
     jobs 为 N 个已确认手动动作，view 为页面查询映射，无单位。返回界面状态字典，后台任务无返回值。
     """
     worker = command == "_farm-run"
-    with farm_lock(12000 if worker else 45000 if command == "farm-pause" else 0):
+    with farm_lock(12000 if worker else 45000 if command in {"farm-pause", "farm-pause-breeding"} else 0):
         settings = load_farm_settings()
         active = settings["active"]
         accounts = settings["accounts"]
@@ -1410,29 +1456,23 @@ def operate_farm(command, *, account=None, config=None, expected=None, jobs=None
                 save_farm_settings(settings)
                 scheduler.remove_task(FARM_TASK)
             return {"paused": True}
+        if command == "farm-pause-breeding":
+            state = accounts.get(account, {})
+            options = breeding.plan(state.get("config", {}))
+            if options:
+                options["enabled"] = False
+                state["ownEvents"] = [event for event in state.get("ownEvents", []) if "育种" not in event[1]]
+                if "育种" in state.get("nextReason", ""):
+                    state["nextReason"] = "育种已暂停，重新检查农场"
+                save_farm_settings(settings)
+            return {"status": "已暂停育种托管，其他农场设置不变。"}
         if command == "farm-resume":
-            config = accounts.get(account, {}).get("config", FARM_DEFAULTS)
+            config = accounts.get(account, {}).get("config")
             if not farm_enabled(config):
                 raise CheckinError("请先选择托管模式或自动操作。")
             command = "farm-settings"
         if command == "farm-settings" and not farm_enabled(config):
-            # 停用在本地生效，服务暂时不可用时也能停止自动操作。
-            state = accounts.setdefault(account, {})
-            state.update(config=config, nextRun=0, status="已暂停全部农场自动操作。")
-            if active == account:
-                settings["active"] = None
-            save_farm_settings(settings)
-            if active == account:
-                scheduler.remove_task(FARM_TASK)
-            return {
-                "account": account,
-                "config": config,
-                "status": state["status"],
-                "snapshot": None,
-                "active": False,
-                "nextRun": 0,
-                "pending": bool(state.get("pending")),
-            }
+            raise CheckinError("请选择有效的农场托管模式。")
         api = farm = None
         journal = FarmJournal()
         try:
@@ -1451,10 +1491,12 @@ def operate_farm(command, *, account=None, config=None, expected=None, jobs=None
                 raise CheckinError("当前账号已变化，请重新读取果果农场。")
             if command == "farm-view":
                 return farm.inspect(**view)
+            if command == "farm-options":
+                return farm.inspect("options")
             if command == "farm-action":
                 return farm.manual_batch(jobs)
             if worker or command == "farm-once":
-                if active != farm.account or not farm_enabled(farm.config):
+                if active != farm.account or not farm_enabled(farm.state.get("config")):
                     raise CheckinError("请先保存要启用的农场自动设置。")
                 if command == "farm-once" and farm.config["steal"]:
                     farm.reset_visits()
@@ -1467,6 +1509,7 @@ def operate_farm(command, *, account=None, config=None, expected=None, jobs=None
             elif command == "farm-settings":
                 farm.require_open()
                 config = {**FARM_DEFAULTS, **config}
+                breeding.validate(breeding.plan(config), farm.snapshot.get("breedingRoom"))
                 if config["mode"] != "orders":
                     config["spareCrop"] = ""
                 if config["spareCrop"] and not any(
@@ -1483,6 +1526,10 @@ def operate_farm(command, *, account=None, config=None, expected=None, jobs=None
                     raise CheckinError("请先核对上次操作，再开启自动托管。")
                 first_run = ceil(epoch_now() + 5)
                 scheduler.register_farm(first_run)
+                # 换模式、关闭出售或更换指定品种后，不再追售上一种策略下留下的库存。
+                if (sale_scope(farm.config) != sale_scope(config)
+                        or config["mode"] == "crop" and config["crop"] != farm.config["crop"]):
+                    farm.state.pop("sales", None)
                 if config["spareCrop"] != farm.spare_crop:
                     farm.state.pop("sparePlots", None)
                     for key in list(farm.state.get("sales", {})):

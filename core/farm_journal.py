@@ -7,7 +7,7 @@ import json
 import sqlite3
 from time import time
 
-from core.settings import BEIJING, DATA_DIR
+from core.settings import BEIJING, DATA_DIR, FARM_MODES
 
 
 HISTORY_PATH = DATA_DIR / "farm_history.sqlite3"
@@ -55,7 +55,7 @@ def expire(db, today):
 
 def settlement(command, pending, result):
     """仅以托管回执入账。种子奖励和出售利润都不再叠加到现金收入。"""
-    if pending.get("feature") not in ("own", "steal"):
+    if pending.get("feature") not in ("own", "steal", "breeding"):
         return {}
     action = command["action"]
     if action == "Steal" and result.get("caught"):
@@ -63,6 +63,10 @@ def settlement(command, pending, result):
     if not result.get("succeeded"):
         return {"采摘失败": 1} if action == "Steal" else {}
     qty = int(result.get("quantity") or 0)
+    if action == "StartBreeding":
+        return {"开始育种": 1, "育种支出": int(pending["guard"]["fee"])}
+    if action == "CollectBreeding":
+        return {"育种领取": 1, "新增种子": qty}
     if action == "Steal":
         return {"采摘成功": 1, "采摘数量": qty}
     if action == "Harvest":
@@ -108,6 +112,9 @@ class FarmJournal:
             order = result.get("orderReceipt") or {}
             if order.get("completedUtc"):
                 at = datetime.fromisoformat(order["completedUtc"]).timestamp()
+            if pending.get("feature") == "breeding":
+                job = result.get("breedingJob") or {}
+                at = datetime.fromisoformat(job.get("startedUtc") or pending["guard"]["serverUtc"]).timestamp()
             if at and day_of(at) >= day_of(time(), -6):
                 with closing(connect()) as db, db:
                     db.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?,?)",
@@ -222,7 +229,7 @@ def timeline(state, fields, now):
 
     for at, reason in state.get("ownEvents", []):
         add(at, reason, "自家农场")
-    if config.get("mode", "off") != "off":
+    if config.get("mode") in FARM_MODES:
         watch = state.get("cropWatch") or {}
         for t in watch.get("checks", []):
             add(t, "自家复查", "核对浇水与最早成熟时间")

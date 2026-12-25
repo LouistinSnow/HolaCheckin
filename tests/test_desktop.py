@@ -1492,6 +1492,73 @@ class DesktopTests(TestCase):
             if win.winfo_exists():
                 win.destroy()
 
+    def test_farm_modes_explain_each_choice_and_persist_independent_sale_switches(self):
+        from core.settings import FARM_MODES
+        farm, data = self.app.farm, breeding_example()
+        farm.target = ("plots", 1, None)
+        farm.render("farm-view", data)
+        with patch.object(tk.Toplevel, "grab_set"):
+            win = farm.settings()
+        self.addCleanup(lambda: win.destroy() if win.winfo_exists() else None)
+        for mode, keyword in (("off", "保留空地"), ("crop", "指定作物"), ("orders", "订单缺口")):
+            win.mode.set(FARM_MODES[mode])
+            self.assertIn(keyword, win.note.cget("text"))
+            self.assertIn("不自动出售", win.sale_note.cget("text"))
+            win.sell.invoke()
+            self.assertIn("旧库存", win.sale_note.cget("text"))
+            self.assertTrue(win.sale_config()["sell"])
+        win.mode.set(FARM_MODES["crop"])
+        win.sell.invoke()
+        win.mode.set(FARM_MODES["off"])
+        self.assertTrue(win.sale_config()["sell"])
+        self.app.dialog.askyesno.return_value = False
+        win.confirm()
+        self.app.invoke.assert_not_called()
+        self.app.dialog.askyesno.return_value = True
+        win.confirm()
+        args = self.app.invoke.call_args
+        self.assertEqual(args.args, ("farm-settings",))
+        self.assertTrue(args.kwargs["config"]["sell"])
+        self.assertEqual(args.kwargs["config"]["sellModes"], dict(off=True, orders=True, crop=False))
+        self.assertFalse(self.errors)
+
+    def test_breeding_settings_quote_validation_and_pause(self):
+        farm, data = self.app.farm, breeding_example()
+        farm.target = ("breeding", 1, None)
+        farm.render("farm-view", data)
+        with patch.object(tk.Toplevel, "grab_set"):
+            win = farm.settings()
+        self.addCleanup(lambda: win.destroy() if win.winfo_exists() else None)
+        b = win.breed
+        b.toggle.invoke()
+        self.assertIn("不扣育种费", b.note.cget("text"))
+        self.assertFalse(b.paid.winfo_manager())
+        self.assertEqual(b.value(), dict(mode="collect", enabled=True))
+        b.mode.set("连续育种")
+        self.assertIn("继续", b.note.cget("text"))
+        self.assertIn("5 果果", b.quote.cget("text"))
+        self.assertEqual(b.entries["feeLimit"].get(), "5")
+        self.assertFalse(b.fields["target"].winfo_manager())
+        b.mode.set("目标数量育种")
+        self.assertIn("库存下降", b.note.cget("text"))
+        self.assertTrue(b.fields["target"].winfo_manager())
+        b.entries["budget"].delete(0, "end")
+        win.confirm()
+        self.app.invoke.assert_not_called()
+        self.assertIn("预算", self.app.dialog.showinfo.call_args.args[1])
+        b.entries["budget"].insert(0, "99")
+        win.confirm()
+        cfg = self.app.invoke.call_args.kwargs["config"]
+        self.assertIn("99 果果", self.app.dialog.askyesno.call_args.args[1])
+        self.assertEqual(cfg["breeding"]["target"], 20)
+        self.assertTrue(cfg["breeding"]["keepSeed"])
+        data.update(config=cfg, active=True, breedingDaily=dict(starts=2, collects=1, extra=0, spent=10))
+        farm.render("farm-view", data)
+        self.assertIn("今日预算剩余 89 果果", farm.breeding_info.cget("text"))
+        next(btn for btn in farm.buttons if btn.cget("text") == "暂停育种").invoke()
+        self.app.invoke.assert_called_with("farm-pause-breeding", account=data["account"])
+        self.assertFalse(self.errors)
+
     def test_dpi_keeps_tiles_and_clicks_aligned(self):
         from ui import dpi
         from ui.plots import PlotGrid

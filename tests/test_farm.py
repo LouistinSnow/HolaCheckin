@@ -511,8 +511,8 @@ class FarmTests(TestCase):
         """输入 result 为单次模拟采摘回执或 None，产量单位为个。返回所有已提交的模拟指令列表。"""
         farm = self.farm
         farm.config = dict(FARM_DEFAULTS, steal=True)
-        for plot in farm.snapshot["plots"]:
-            plot["waterCount"] = plot["maxWaters"]
+        # 邻居用例只安排串门，避免自家成熟时间参与排序。
+        farm.snapshot["plots"] = []
         neighbor = self.data["neighbor"]
         neighbor["plots"][0].update(slot=8, seasonId="season-z")
         submitted = []
@@ -962,6 +962,7 @@ class FarmTests(TestCase):
     def test_water_rejection_does_not_stop_feeding(self):
         farm = self.farm
         farm.config.update(feed=True)
+        farm.snapshot["plots"] = farm.snapshot["plots"][1:]
         self.api.request.return_value = 200, dict(succeeded=False, message="浇水次数已满")
         farm.auto_feed = Mock()
         farm.run()
@@ -1067,16 +1068,21 @@ class FarmTests(TestCase):
             scheduler.return_value.register_farm.assert_called_once()
             self.assertEqual(farm.state["scanAt"], 0)
             farm.state.update(scanAt=1e11, neighbors={"neighbor": 1e11})
+            after = deepcopy(s)
+            after["plots"][0].update(crop=None, seasonId=None, matureUtc=None)
             self.api.request.side_effect = [
                 (200, s),
+                (200, dict(succeeded=True, quantity=8)),
+                (200, after),
                 (200, dict(succeeded=True)),
-                (200, s),
+                (200, after),
                 (200, dict(items=[], total=0, page=1)),
                 (200, self.data["neighbor"]),
                 (200, dict(succeeded=True, quantity=1)),
                 (200, self.data["neighbor"]),
             ]
             view = operate_farm("farm-once", account=farm.account)
+            self.assertIn("收获 8 个", view["status"])
             self.assertIn("采摘 1 块", view["status"])
             self.assertIn("浇水 3 块", view["status"])
             self.assertGreater(view["nextRun"], view["lastRun"])

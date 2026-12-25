@@ -199,7 +199,7 @@ class PatrolDetails(DetailWindow):
         if events:
             self.tree.tag_configure("next", background=palette.MINT, foreground=palette.GREEN)
             self.tree.item("0", tags=("next",))
-        self.note.configure(text="下一次执行以本机任务计划为准，后续时刻会随浇水、保护期和额度调整。到点后会重新核对采摘资格。"
+        self.note.configure(text="下一次执行以本机任务计划为准，后续时刻会随浇水、育种、保护期和额度调整。到点后会重新核对采摘资格。"
                             "\n本窗口只读取本机数据，刷新和倒计时不会查询站点。")
 
     def runs(self):
@@ -263,6 +263,9 @@ class PatrolDetails(DetailWindow):
         golden = next((line for line in record["status"].splitlines() if line.startswith("黄金收获")), "")
         if golden:
             info += "    " + golden
+        breed = next((line for line in record["status"].splitlines() if "育种" in line), "")
+        if breed:
+            info += "    " + breed[:70]
         if not rows:
             self.note.configure(text=info + "    " + record["status"][:160])
             return
@@ -281,6 +284,7 @@ class PatrolDetails(DetailWindow):
     def stats(self):
         s = self.local["stats"]
         cash = s["出售收入"] + s["订单货款"] + s["订单加奖"] - s["购种支出"]
+        rate = f"{s['新增种子'] / s['育种领取']:.1%}" if s["育种领取"] else "—"
         self.summary.configure(text=f"{self.local['day']}   ·   今日巡查 {s['巡查']} 轮   ·   "
                                f"种植与订单收支 {cash:+,} 果果   ·   农场请求 {s['GET'] + s['POST']:,} 次")
         self.fill([("kind", "统计项", 144), ("first", "数量", 206), ("second", "金额或状态", 230),
@@ -288,10 +292,12 @@ class PatrolDetails(DetailWindow):
             ("收获与出售", f"收获 {s['收获']:,} 个", f"出售收入 {s['出售收入']:,} 果果", f"售出 {s['售出']:,} 个"),
             ("订单交付", f"交付 {s['交付']} 单", f"货款 {s['订单货款']:,} 果果", f"加奖 {s['订单加奖']:,} 果果"),
             ("种子", f"奖励 {s['奖励种子']} 次", f"购种支出 {s['购种支出']:,} 果果", "奖励不折现"),
+            ("育种室", f"开始 {s['开始育种']} 次，领取 {s['育种领取']} 次",
+             f"育种支出 {s['育种支出']:,} 果果", f"新增 {s['新增种子']} 颗，成功率 {rate}"),
             ("邻居采摘", f"成功 {s['采摘成功']} 次，共 {s['采摘数量']} 个",
              f"拦截 {s['拦截']} 次", f"其他失败 {s['采摘失败']} 次"),
             ("巡查所见", f"保护中 {s['保护中']} 块", f"已被摘 {s['已被摘']} 块", f"本季已尝试 {s['已尝试']} 块"),
             ("农场接口", f"查询 {s['GET']:,} 次", f"提交 {s['POST']:,} 次", "含手动浏览和重试"),
         ])
         self.note.configure(text="按北京时间统计本机托管回执，操作编号去重。收支为出售收入、订单货款和加奖减购种支出，"
-                            "不含手动交易、喂狗和罚款。\n巡查所见按地块和季次分项去重，各项可重叠。")
+                            "育种支出单列，不含手动交易、喂狗和罚款。\n育种成功率按今日领取计算。巡查所见按地块和季次分项去重，各项可重叠。")

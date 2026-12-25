@@ -11,17 +11,19 @@ from PIL import ImageTk
 
 from core.api import page_info
 from core.bistro_store import inventory_plan
-from core.farm import farm_enabled, farm_feed_offer, farm_land_offer, farm_time, load_farm_settings, waterable
+from core import breeding
+from core.farm import farm_feed_offer, farm_land_offer, farm_time, load_farm_settings, sale_scope, waterable
 from core.manual import action_preview, duration_text, order_shortages, steal_reason, trade_quantity
 from core.settings import BEIJING, FARM_MODES, CheckinError
 from ui.plots import PlotGrid, SeedGrid, status
 from ui.golden import GoldenFarm
-from ui.dpi import font, on_scale, px
+from ui.dpi import on_scale, px
 from ui.atlas_art import CROPS, thumbnail
 from ui.farm_details import OrderDetails, PatrolDetails, allocation_text, crop_icons
+from ui.farm_settings import FARM_HELP, FarmSettings, breeding_summary, sale_description
 from ui.notices import NoticeBar, show_details
 from ui.scenery import PageBanner
-from ui.theme import Action, label, panel, table, toggle_switch, palette
+from ui.theme import label, panel, table, palette
 
 LOG_CATEGORIES = {"all": "全部记录", "stolen": "被采摘", "golden": "黄金收获", "guard": "看门狗与拦截"}
 
@@ -247,10 +249,17 @@ class FarmPanel(GoldenFarm):
         if code:
             name = next((c["name"] for c in self.s["rules"]["crops"] if c["code"] == code), code)
             title += (" · 空地种植 " if config["mode"] == "orders" else " · ") + name
+        title += " · 自动出售" if sale_scope(config) else " · 不出售"
+        if breeding.plan(config):
+            title += " · " + breeding_summary(breeding.plan(config))
         return title
 
     def render(self, command, data):
         """接收命令结果。输入 command 为命令名、data 为视图或动作回执（费用单位果果）。无返回值。"""
+        if command == "farm-options":
+            if self.data and data["account"] == self.data["account"]:
+                self.settings(data)
+            return
         if command != "farm-view":
             if command == "farm-action":
                 self.receipt(data)
@@ -300,13 +309,13 @@ class FarmPanel(GoldenFarm):
             not d["active"] and not d["pending"] and s["rules"]["enabled"] and not s["rules"]["readOnly"]
         )
         self.heading.set(f"果果农场   Lv. {s['level']}")
-        status_text = "自动托管中" if d["active"] else ("托管已暂停 · 手动操作" if farm_enabled(d["config"]) else "手动操作")
+        status_text = "自动托管中" if d["active"] else ("托管已暂停 · 手动操作" if d.get("configured") else "手动操作")
         self.badge.configure(text=f"● {status_text} · 详情", fg="#adf7c8" if d["active"] else "#ffe19c")
         self.button("刷新", self.refresh, parent=self.toolbar, side="right")
         if not s["opened"]:
             self.summary.set("请先在 Hola 网页开通果果农场。")
             return
-        self.button("托管设置", self.settings, parent=self.toolbar, side="right")
+        self.button("托管设置", self.open_settings, parent=self.toolbar, side="right")
         if d["active"]:
             self.button(
                 "暂停全部",
@@ -323,7 +332,7 @@ class FarmPanel(GoldenFarm):
                 "right",
                 not d["pending"],
             )
-        elif farm_enabled(d["config"]):
+        elif d.get("configured"):
             self.button(
                 "恢复托管", partial(self.save_config, d["config"]), True, self.toolbar, "right", not d["pending"]
             )
@@ -355,110 +364,47 @@ class FarmPanel(GoldenFarm):
             self.last_notice = d["status"]
             self.app.notice.set(self.last_notice)
 
-    def settings(self):
-        """按种植模式展示相关字段，切换选项不会在确认前改变托管状态。"""
-        win = tk.Toplevel(self.root, bg=palette.PAPER)
-        win.title("自动托管设置")
-        win.transient(self.root)
-        win.bind("<Escape>", lambda _: win.destroy())
-        win.resizable(False, False)
-        body = ttk.Frame(win, padding=px(20))
-        body.pack(fill="both", expand=True)
-        config = self.data["config"]
-        crops = {
-            f"{c['name']} · {c['code']}": c["code"] for c in self.s["rules"]["crops"]
-            if c["enabled"] and int(c["requiredLevel"]) <= int(self.s["level"])
-        }
+    def open_settings(self):
+        """仅在需要选择原种且当前页没有库存时，异步加载带报价的设置视图。"""
+        room = self.s.get("breedingRoom") or {}
+        if room.get("unlocked") and ("seeds" not in self.data or room.get("job") and not self.data["seeds"]):
+            self.app.invoke("farm-options", account=self.data["account"])
+        else:
+            self.settings()
 
-        def choice(field):
-            return tk.StringVar(win, next((k for k, v in crops.items() if v == config.get(field)), ""))
-
-        def switch(text, var, row):
-            toggle = toggle_switch(body, var, text)
-            toggle.grid(row=row, column=0, sticky="w", pady=px(7))
-            return toggle
-
-        mode = tk.StringVar(win, FARM_MODES[config["mode"]])
-        crop, spare = choice("crop"), choice("spareCrop")
-        fill = tk.BooleanVar(win, bool(config.get("spareCrop")))
-        feed, steal = tk.BooleanVar(win, config["feed"]), tk.BooleanVar(win, config["steal"])
-        label(body, "种植模式", 15, palette.INK, True).grid(row=0, column=0, sticky="w", pady=(0, px(6)))
-        ttk.Combobox(body, textvariable=mode, values=tuple(FARM_MODES.values()), font=font(win),
-                     state="readonly", width=35).grid(row=1, column=0, sticky="ew", pady=(0, px(5)))
-        toggle = switch("剩余空地自动种植", fill, 2)
-        caption = label(body, size=13, color=palette.SUB)
-        caption.grid(row=3, column=0, sticky="w", pady=px(4))
-        picker = ttk.Combobox(body, values=tuple(crops), state="readonly", font=font(win))
-        picker.grid(row=4, column=0, sticky="ew")
-        note = label(body, size=13, color=palette.GREEN,
-                     wraplength=px(306), justify="left")
-        note.grid(row=5, column=0, sticky="w", pady=px(7))
-        ttk.Separator(body).grid(row=6, column=0, sticky="ew", pady=px(10))
-        switch("自动喂狗", feed, 7)
-        switch("邻居采摘", steal, 8)
-
-        def update_fields(*_):
-            orders = mode.get() == FARM_MODES["orders"]
-            visible = mode.get() == FARM_MODES["crop"] or orders and fill.get()
-            if orders:
-                toggle.grid()
-            else:
-                toggle.grid_remove()
-            note.configure(text="托管期间自动为自家作物浇水。" + (
-                "先满足当前订单，在种订单地块计入下一批三单的预留。" if orders and fill.get() else ""))
-            if visible:
-                caption.configure(text="空地种植作物" if orders else "指定作物")
-                picker.configure(textvariable=spare if orders else crop)
-                caption.grid()
-                picker.grid()
-            else:
-                caption.grid_remove()
-                picker.grid_remove()
-
-        def confirm():
-            code = next(k for k, v in FARM_MODES.items() if v == mode.get())
-            use_spare = code == "orders" and fill.get()
-            selected = crops.get((spare if use_spare else crop).get(), "")
-            if (code == "crop" or use_spare) and not selected:
-                self.app.dialog.showinfo("种植设置", "请选择已解锁的作物。", parent=win)
-                return
-            settings = dict(mode=code, crop=selected if code == "crop" else "",
-                            spareCrop=selected if use_spare else "", feed=feed.get(), steal=steal.get())
-            if self.save_config(settings, win):
-                win.destroy()
-
-        mode.trace_add("write", update_fields)
-        fill.trace_add("write", update_fields)
-        update_fields()
-        actions = tk.Frame(body, bg=palette.PAPER)
-        actions.grid(row=9, column=0, sticky="ew", pady=(px(13), 0))
-        Action(actions, "保存并启用", confirm, True).pack(side="right")
-        Action(actions, "取消", win.destroy).pack(side="right", padx=px(8))
-        win.grab_set()
-        return win
+    def settings(self, data=None):
+        return FarmSettings(self, data or self.data)
 
     def save_config(self, config, parent=None):
-        """确认自动购种和出售范围后再启动，暂停时仍保留原配置。"""
-        rules = self.s["rules"]
-        text = [FARM_MODES[config["mode"]], "托管会为自家生长中的作物浇水，按成熟时间安排下一次检查。"]
-        if config["mode"] == "orders":
-            text.append("将逐单接受可完成的委托，按合计缺口种植，库存足够时自动交付。")
-            code = config.get("spareCrop")
-            if code:
-                name = next((c["name"] for c in rules["crops"] if c["code"] == code), code)
-                text.append(f"在种订单地块抵扣下一批三单的预留，剩余空地种植{name}。仅出售补种收成中订单不需要的部分。")
-        if config["mode"] != "off":
-            text.append("种子不足时将自动购买可购种子。")
+        """启用和恢复均确认自动交易范围、原种占用和付费上限。"""
+        data = parent.data if parent else self.data
+        if not self.data or self.data["account"] != data["account"]:
+            self.app.dialog.showinfo("托管设置", "农场账号已变化，请重新打开设置。", parent=parent or self.root)
+            return False
+        rules = data["snapshot"]["rules"]
+        mode = config["mode"]
+        text = [FARM_MODES[mode], FARM_HELP[mode]]
+        code = config.get("spareCrop") if mode == "orders" else config.get("crop")
+        if code:
+            name = next((c["name"] for c in rules["crops"] if c["code"] == code), code)
+            text.append(("为下一批三单留地，剩余空地种植" if mode == "orders" else "指定种植") + name + "。")
+        text.append(sale_description(config))
         if config["feed"]:
             text.append(f"自动喂狗，每份 {rules['dogFoodPrice']} 果果。")
         if config["steal"]:
-            text.append(f"邻居作物仍可浇水时提前复查，保护结束后按资格采摘。被拦截扣 {rules['catchFine']} 果果。")
-        if not farm_enabled(config):
-            self.app.invoke("farm-pause", account=self.data["account"])
-        elif self.app.dialog.askyesno("确认自动托管", "\n".join(text), parent=parent or self.root):
-            self.app.invoke("farm-settings", account=self.data["account"], config=config)
-        else:
+            text.append(f"按资格采摘邻居作物，被拦截扣 {rules['catchFine']} 果果。")
+        options = breeding.plan(config)
+        text.extend(["", breeding_summary(options)])
+        if options:
+            text.append("先自动领取已有任务，原种归还，新增 0 颗也算领取完成。")
+            if options["mode"] != "collect":
+                text.append(f"每轮占用 1 颗原种并扣费，单次不超过 {options['feeLimit']} 果果，"
+                            f"每日预算 {options['budget']} 果果，保留余额 {options['minBalance']} 果果。")
+                if mode != "off":
+                    text.append("自动播种会预留最后一颗原种。" if options.get("keepSeed", True) else "自动播种可能用尽原种。")
+        if not self.app.dialog.askyesno("确认自动托管", "\n".join(text), parent=parent or self.root):
             return False
+        self.app.invoke("farm-settings", account=data["account"], config=config)
         return True
 
     def reconcile(self):
@@ -1137,6 +1083,12 @@ class FarmPanel(GoldenFarm):
         if not room:
             label(self.content, "此站点暂未提供育种室。", 16, palette.SUB).pack(pady=px(36))
             return
+        options = breeding.plan(self.data["config"])
+        self.button("育种托管设置", self.open_settings, side="right")
+        if self.data["active"] and options:
+            self.button("暂停育种", partial(self.app.invoke, "farm-pause-breeding",
+                                          account=self.data["account"]), side="right")
+        self.show_breeding_stats(options)
         job = room.get("job")
         if job:
             quote = job["quote"]
@@ -1168,7 +1120,7 @@ class FarmPanel(GoldenFarm):
             fee = int(rules["breedingUnlockPrice"])
             self.button(f"永久解锁 · {fee} 果果", partial(self.transact, dict(action="UnlockBreeding")), True,
                         enabled=self.manual and rules["purchasesEnabled"] and int(self.s["balance"]) >= fee)
-        label(self.actions, "每次培育 1 颗，领取时归还原种，成功额外获得同品种种子 1 颗。", 13, palette.SUB).pack(
+        label(self.actions, "每次培育 1 颗，领取归还原种，成功再得 1 颗。", 13, palette.SUB).pack(
             side="left", padx=px(8))
         rows = []
         for seed in self.data["seeds"]:
@@ -1187,6 +1139,23 @@ class FarmPanel(GoldenFarm):
             self.select_breeding()
         else:
             self.tip.set("仓库暂无可培育的种子。新手种子不能育种。")
+
+    def show_breeding_stats(self, options):
+        stats = self.data.get("breedingDaily") or breeding.daily({}, self.s["serverUtc"])
+        n, extra, spent = stats["collects"], stats["extra"], stats["spent"]
+        rate = f"{extra / n:.1%}" if n else "—"
+        title = breeding_summary(options)
+        if options and not self.data["active"]:
+            title = "托管已暂停 · " + title
+        if options.get("crop"):
+            rows = breeding.batches(self.data["seeds"], options["crop"])
+            if self.data["active"]:
+                title += f"   ·   可用 {sum(int(b['quantity']) for b in rows)} 颗"
+            title += f"   ·   今日预算剩余 {max(0, options['budget'] - spent)} 果果"
+        self.breeding_info = label(self.bottom, title, 13, palette.GREEN, True)
+        self.breeding_info.pack(fill="x")
+        label(self.bottom, f"今日托管   ·   开始 {stats['starts']} 次   ·   领取 {n} 次   ·   新增 {extra} 颗"
+              f"   ·   成功率 {rate}   ·   育种支出 {spent} 果果", 13, palette.SUB).pack(fill="x", pady=(px(3), 0))
 
     def select_breeding(self, event=None):
         seed = self.pick()
@@ -1229,8 +1198,12 @@ class FarmPanel(GoldenFarm):
         now = farm_time(self.s["serverUtc"]) + monotonic() - self.received
         remaining = max(0, ready - now)
         self.progress.configure(value=max(0, 100 * (1 - remaining / max(1, ready - start))))
-        self.breed_status.configure(text="培育完成，可以领取" if not remaining else
-                                    "距领取还有 " + duration_text(ceil(remaining)))
+        auto = self.data["active"] and breeding.plan(self.data["config"])
+        if remaining:
+            text = ("距自动领取还有 " if auto else "距领取还有 ") + duration_text(ceil(remaining))
+        else:
+            text = "培育完成，等待托管领取" if auto else "培育完成，可以领取"
+        self.breed_status.configure(text=text)
         self.collect.allowed = self.manual and not remaining
         self.update_buttons()
 

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 SCRIPT = Path(__file__).resolve().parents[1] / "hola_checkin.py"
 APP_NAME = "Hola"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 GITHUB_REPO = "LouistinSnow/HolaCheckin"
 GITHUB_URL = f"https://github.com/{GITHUB_REPO}"
 FROZEN = getattr(sys, "frozen", False)
@@ -34,11 +34,14 @@ DEFAULT_WINDOWS = {"morning": ("08:30", "10:00"), "evening": ("19:00", "21:00")}
 APP_PREFERENCES = r"Software\HolaCheckin"
 WINDOW_PREFERENCES = APP_PREFERENCES + r"\TimeWindows"
 FARM_ROOT = "/api/farm/"
-FARM_MODES = {"off": "暂停种植", "orders": "订单交付", "crop": "指定作物"}
+FARM_MODES = {"off": "暂停种植（浇水收菜）", "orders": "订单交付", "crop": "指定作物"}
+# 没有 sell 字段的旧配置沿用原出售范围。是否暂停全部由 FarmState.active 单独决定。
 FARM_DEFAULTS = {"mode": "off", "crop": "", "spareCrop": "", "feed": False, "steal": False}
 FARM_COMMANDS = {
     "farm-status",
     "farm-settings",
+    "farm-options",
+    "farm-pause-breeding",
     "farm-once",
     "farm-feed",
     "farm-land",
